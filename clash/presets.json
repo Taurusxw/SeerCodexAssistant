@@ -1,0 +1,24 @@
+{
+  "environments": [
+    {
+      "id": "ea-us",
+      "label": "ea-果冻 · 美国",
+      "profile": "ea-guodong_clash_verge.yaml",
+      "node": "ea-果冻",
+      "protocol": "VLESS",
+      "summary": "VLESS · 现有美国线路",
+      "country": "US",
+      "initial_timezone": "America/Los_Angeles"
+    },
+    {
+      "id": "ytoo-us-02",
+      "label": "高级专线美国 02",
+      "profile": "YToo",
+      "node": "高级 专线 美国 02",
+      "protocol": "AnyTLS",
+      "summary": "AnyTLS · YToo 美国线路",
+      "country": "US",
+      "initial_timezone": ""
+    }
+  ]
+}

@@ -1,0 +1,321 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 1deae80..e99abd6 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -4201,6 +4201,7 @@ name = "windows-redirector"
+ version = "0.12.15"
+ dependencies = [
+  "anyhow",
++ "base64 0.22.1",
+  "env_logger",
+  "hex",
+  "internet-packet",
+@@ -4208,6 +4209,8 @@ dependencies = [
+  "lru_time_cache",
+  "mitmproxy",
+  "prost",
++ "serde",
++ "serde_json",
+  "tokio",
+  "windivert",
+  "winres",
+diff --git a/mitmproxy-windows/redirector/Cargo.toml b/mitmproxy-windows/redirector/Cargo.toml
+index 8b8b05e..1a8d84f 100644
+--- a/mitmproxy-windows/redirector/Cargo.toml
++++ b/mitmproxy-windows/redirector/Cargo.toml
+@@ -23,6 +23,9 @@ log = "0.4.31"
+ env_logger = "0.11.10"
+ prost = "0.14.3"
+ internet-packet = { version = "0.2.2", features = ["checksums"] }
++base64 = "0.22"
++serde = { version = "1", features = ["derive"] }
++serde_json = "1"
+ 
+ [target.'cfg(windows)'.dev-dependencies]
+ hex = "0.4.3"
+diff --git a/mitmproxy-windows/redirector/src/job_scope.rs b/mitmproxy-windows/redirector/src/job_scope.rs
+new file mode 100644
+index 0000000..825bd5a
+--- /dev/null
++++ b/mitmproxy-windows/redirector/src/job_scope.rs
+@@ -0,0 +1,105 @@
++use std::ffi::c_void;
++use std::path::PathBuf;
++use std::sync::atomic::{AtomicIsize, Ordering};
++
++use anyhow::{anyhow, ensure, Context, Result};
++use base64::{engine::general_purpose::STANDARD, Engine};
++use serde::Deserialize;
++
++type Handle = *mut c_void;
++static ACTIVE_JOB: AtomicIsize = AtomicIsize::new(0);
++
++#[link(name = "kernel32")]
++unsafe extern "system" {
++    fn OpenJobObjectW(access: u32, inherit: i32, name: *const u16) -> Handle;
++    fn QueryInformationJobObject(job: Handle, class: i32, buffer: *mut c_void, length: u32, returned: *mut u32) -> i32;
++    fn TerminateJobObject(job: Handle, code: u32) -> i32;
++    fn CloseHandle(handle: Handle) -> i32;
++}
++
++#[derive(Deserialize)]
++pub struct Configuration {
++    pub job_name: String,
++    pub nonce: String,
++    pub ready_path: PathBuf,
++    #[serde(default)]
++    pub redirect_loopback_ports: Vec<u16>,
++}
++
++pub struct JobScope {
++    handle: Handle,
++    pub config: Configuration,
++}
++
++impl JobScope {
++    pub fn open(encoded: &str) -> Result<Self> {
++        let config: Configuration = serde_json::from_slice(&STANDARD.decode(encoded)?)?;
++        ensure!(config.job_name.starts_with("Local\\Codex1Strict-")
++            && config.job_name.ends_with(&config.nonce)
++            && config.nonce.len() == 36
++            && config.ready_path.is_absolute(), "Invalid Codex1 job scope");
++        let name: Vec<u16> = config.job_name.encode_utf16().chain(Some(0)).collect();
++        let handle = unsafe { OpenJobObjectW(0x0004 | 0x0008, 0, name.as_ptr()) };
++        ensure!(!handle.is_null(), "Cannot open Codex1 job: {}", std::io::Error::last_os_error());
++        ACTIVE_JOB.store(handle as isize, Ordering::SeqCst);
++        Ok(Self { handle, config })
++    }
++
++    pub fn contains(&self, pid: u32) -> Result<bool> {
++        // Query the job itself: sandboxed browser children may deny OpenProcess
++        // even though they are valid members of this job.
++        let mut entries = vec![0usize; 1024];
++        loop {
++            let ok = unsafe { QueryInformationJobObject(self.handle, 3,
++                entries.as_mut_ptr().cast(), (entries.len() * size_of::<usize>()) as u32,
++                std::ptr::null_mut()) };
++            let header = entries.as_ptr().cast::<u32>();
++            let assigned = unsafe { *header } as usize;
++            let listed = unsafe { *header.add(1) } as usize;
++            if ok != 0 {
++                ensure!(listed + 1 <= entries.len(), "Invalid job process list length");
++                return Ok(entries[1..listed + 1].contains(&(pid as usize)));
++            }
++            let error = std::io::Error::last_os_error();
++            if error.raw_os_error() == Some(234) && assigned < 65536 {
++                entries.resize(assigned + 1, 0);
++            } else {
++                return Err(anyhow!("Cannot query candidate job members: {error}"));
++            }
++        }
++    }
++
++    pub fn redirected_local_proxy(&self, destination: std::net::SocketAddr) -> bool {
++        destination.ip().is_loopback() && self.config.redirect_loopback_ports.contains(&destination.port())
++    }
++
++    pub fn ready(&self) -> Result<()> {
++        let receipt = serde_json::json!({
++            "status": "guard_ready", "nonce": self.config.nonce,
++            "job_name": self.config.job_name, "guard_pid": std::process::id(),
++            "redirect_loopback_ports": self.config.redirect_loopback_ports,
++        });
++        let pending = self.config.ready_path.with_extension("pending");
++        std::fs::write(&pending, serde_json::to_vec(&receipt)?)
++            .context("Cannot write Codex1 guard receipt")?;
++        std::fs::rename(pending, &self.config.ready_path)
++            .context("Cannot publish Codex1 guard receipt")
++    }
++}
++
++impl Drop for JobScope {
++    fn drop(&mut self) {
++        // Stop the scoped process group while the packet filter is still active.
++        unsafe { TerminateJobObject(self.handle, 74); }
++        ACTIVE_JOB.store(0, Ordering::SeqCst);
++        unsafe { CloseHandle(self.handle); }
++    }
++}
++
++pub fn exit(code: i32) -> ! {
++    let job = ACTIVE_JOB.load(Ordering::SeqCst) as Handle;
++    if !job.is_null() {
++        unsafe { TerminateJobObject(job, 74); }
++    }
++    std::process::exit(code)
++}
+diff --git a/mitmproxy-windows/redirector/src/main2.rs b/mitmproxy-windows/redirector/src/main2.rs
+index 6395383..4dc73e0 100644
+--- a/mitmproxy-windows/redirector/src/main2.rs
++++ b/mitmproxy-windows/redirector/src/main2.rs
+@@ -24,6 +24,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+ use windivert::address::WinDivertAddress;
+ use windivert::prelude::*;
+ 
++mod job_scope;
++
+ #[derive(Debug)]
+ enum Event {
+     NetworkPacket(WinDivertAddress<NetworkLayer>, Vec<u8>),
+@@ -40,9 +42,25 @@ enum ConnectionState {
+ #[derive(Debug, Clone)]
+ enum ConnectionAction {
+     None,
++    Drop,
+     Intercept(ProcessInfo),
+ }
+ 
++fn action_for(scope: &Option<job_scope::JobScope>, state: &InterceptConf, process: &ProcessInfo) -> ConnectionAction {
++    match scope {
++        Some(scope) => match scope.contains(process.pid) {
++            Ok(true) => ConnectionAction::Intercept(process.clone()),
++            Ok(false) => ConnectionAction::None,
++            Err(error) => {
++                warn!("{error}");
++                ConnectionAction::Drop
++            }
++        },
++        None if state.should_intercept(process) => ConnectionAction::Intercept(process.clone()),
++        None => ConnectionAction::None,
++    }
++}
++
+ struct ActiveListeners(HashMap<(SocketAddr, TransportProtocol), ProcessInfo>);
+ 
+ impl ActiveListeners {
+@@ -115,7 +133,7 @@ async fn main() -> Result<()> {
+         WinDivertFlags::new().set_recv_only().set_sniff(),
+     )?;
+     // WinDivert's syntax supports IP ranges (https://github.com/basil00/Divert/issues/250#issuecomment-723515347)
+-    let wd_net_filter = "!loopback && ((ip && remoteAddr < 224.0.0.0) || (ipv6 && remoteAddr < ff00::)) && (tcp || udp)";
++    let wd_net_filter = "((ip && remoteAddr < 224.0.0.0) || (ipv6 && remoteAddr < ff00::)) && (tcp || udp)";
+     let network_handle = WinDivert::network(wd_net_filter, 1040, WinDivertFlags::new())?;
+     let inject_handle = WinDivert::network("false", 1039, WinDivertFlags::new().set_send_only())?;
+ 
+@@ -125,12 +143,13 @@ async fn main() -> Result<()> {
+     thread::spawn(move || relay_network_events(network_handle, tx_clone));
+ 
+     let mut state = InterceptConf::disabled();
++    let mut scope: Option<job_scope::JobScope> = None;
+     event_tx.send(Event::Ipc(ipc::from_proxy::Message::InterceptConf(state.clone().into())))?;
+ 
+     tokio::spawn(async move {
+         if let Err(e) = handle_ipc(ipc_client, ipc_rx, event_tx).await {
+             error!("Error handling IPC: {e}");
+-            std::process::exit(1);
++            job_scope::exit(1);
+         }
+     });
+ 
+@@ -161,9 +180,10 @@ async fn main() -> Result<()> {
+                 );
+ 
+                 let is_multicast = packet.src_ip().is_multicast() || packet.dst_ip().is_multicast();
+-                let is_loopback_only =
+-                    packet.src_ip().is_loopback() && packet.dst_ip().is_loopback();
+-                if is_multicast || is_loopback_only {
++                let is_loopback_only = address.loopback()
++                    || packet.src_ip().is_loopback() && packet.dst_ip().is_loopback();
++                let redirected_local_proxy = scope.as_ref().is_some_and(|scope| scope.redirected_local_proxy(packet.dst()));
++                if is_multicast || is_loopback_only && !redirected_local_proxy {
+                     debug!(
+                         "skipping multicast={is_multicast} loopback={is_loopback_only}"
+                     );
+@@ -202,11 +222,7 @@ async fn main() -> Result<()> {
+                                         "Inbound packet for known application: {:?} ({})",
+                                         &proc_info.process_name, &proc_info.pid
+                                     );
+-                                    if state.should_intercept(proc_info) {
+-                                        ConnectionAction::Intercept(proc_info.clone())
+-                                    } else {
+-                                        ConnectionAction::None
+-                                    }
++                                    action_for(&scope, &state, proc_info)
+                                 } else {
+                                     debug!("Unknown inbound packet. Passing through.");
+                                     ConnectionAction::None
+@@ -277,11 +293,7 @@ async fn main() -> Result<()> {
+                             }
+                         };
+ 
+-                        let action = if state.should_intercept(&proc_info) {
+-                            ConnectionAction::Intercept(proc_info)
+-                        } else {
+-                            ConnectionAction::None
+-                        };
++                        let action = action_for(&scope, &state, &proc_info);
+ 
+                         insert_into_connections(
+                             connection_id,
+@@ -354,6 +366,15 @@ async fn main() -> Result<()> {
+             }
+             Event::Ipc(ipc::from_proxy::Message::InterceptConf(conf)) => {
+                 state = conf.try_into()?;
++                let actions = state.actions();
++                if let [action] = actions.as_slice() {
++                    if let Some(encoded) = action.strip_prefix("job:") {
++                        anyhow::ensure!(scope.is_none(), "Codex1 scope cannot change during a session");
++                        scope = Some(job_scope::JobScope::open(encoded)?);
++                    }
++                }
++                anyhow::ensure!(scope.is_none() || actions.len() == 1 && actions[0].starts_with("job:"),
++                    "Codex1 interception cannot be disabled while the job is active");
+                 info!("{}", state.description());
+ 
+                 // Handle preexisting connections.
+@@ -375,11 +396,7 @@ async fn main() -> Result<()> {
+                             src: e.local_addr,
+                             dst: e.remote_addr,
+                         };
+-                        let action = if state.should_intercept(&proc_info) {
+-                            ConnectionAction::Intercept(proc_info)
+-                        } else {
+-                            ConnectionAction::None
+-                        };
++                        let action = action_for(&scope, &state, &proc_info);
+                         insert_into_connections(
+                             connection_id,
+                             &action,
+@@ -391,6 +408,7 @@ async fn main() -> Result<()> {
+                         .await?;
+                     }
+                 }
++                if let Some(scope) = &scope { scope.ready()?; }
+             }
+         }
+     }
+@@ -418,7 +436,7 @@ async fn handle_ipc(
+                     }
+                     _ => {
+                         info!("IPC read failed. Exiting.");
+-                        std::process::exit(0);
++                        job_scope::exit(0);
+                     }
+                 }
+             },
+@@ -446,7 +464,7 @@ fn relay_socket_events(handle: WinDivert<SocketLayer>, tx: UnboundedSender<Event
+             }
+             Err(err) => {
+                 eprintln!("WinDivert Error: {err:?}");
+-                std::process::exit(74);
++                job_scope::exit(74);
+             }
+         };
+     }
+@@ -471,7 +489,7 @@ fn relay_network_events(handle: WinDivert<NetworkLayer>, tx: UnboundedSender<Eve
+             }
+             Err(err) => {
+                 eprintln!("WinDivert Error: {err:?}");
+-                std::process::exit(74);
++                job_scope::exit(74);
+             }
+         };
+     }
+@@ -515,6 +533,7 @@ async fn process_packet(
+     ipc_tx: &mut UnboundedSender<ipc::PacketWithMeta>,
+ ) -> Result<()> {
+     match action {
++        ConnectionAction::Drop => {}
+         ConnectionAction::None => {
+             debug!(
+                 "Forwarding: {} {} outbound={} loopback={}",

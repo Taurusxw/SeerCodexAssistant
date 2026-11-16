@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "proxy_url": "",
+  "description": "留空时使用当前网络；也可填入本人代理的 http://127.0.0.1:端口 或 socks5://127.0.0.1:端口。"
+}

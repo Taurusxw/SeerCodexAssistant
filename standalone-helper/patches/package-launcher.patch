@@ -1,0 +1,108 @@
+--- a/src/cockpit_package_launcher.rs
++++ b/src/cockpit_package_launcher.rs
+@@ -2,9 +2,9 @@
+ use serde::{Deserialize, Serialize};
+ use std::path::{Path, PathBuf};
+ use std::process::{Command, Stdio};
+-use std::time::{Duration, Instant};
+-
+-pub const HELPER_ARG: &str = "--cockpit-codex-package-launch";
++use std::time::Instant;
++
++pub const HELPER_ARG: &str = "--codex-instance-launch";
+ pub const PAYLOAD_ENV: &str = "COCKPIT_CODEX_PACKAGE_LAUNCH_PAYLOAD";
+ 
+ #[derive(Debug, Serialize, Deserialize)]
+@@ -20,6 +20,8 @@
+     pub nonce: String,
+     #[serde(default)]
+     pub verify_only: bool,
++    #[serde(default)]
++    pub suspended_job: Option<String>,
+ }
+ 
+ #[derive(Debug, Serialize, Deserialize)]
+@@ -30,6 +32,11 @@
+         validation_us: u64,
+         helper_has_console: bool,
+     },
++    Suspended {
++        pid: u32,
++        validation_us: u64,
++        helper_has_console: bool,
++    },
+     Validated {
+         validation_us: u64,
+         helper_has_console: bool,
+@@ -44,52 +51,6 @@
+ pub(super) struct Receipt {
+     pub nonce: String,
+     pub reply: LaunchReply,
+-}
+-
+-/// Only non-secret status is written to this unique temporary directory. The
+-/// environment/arguments stay in process memory, and every attempt owns its receipt.
+-pub(super) struct PendingReceipt {
+-    directory: PathBuf,
+-    pub path: PathBuf,
+-    pub nonce: String,
+-}
+-
+-impl PendingReceipt {
+-    pub fn new() -> std::io::Result<Self> {
+-        let directory =
+-            std::env::temp_dir().join(format!("cockpit-codex-launch-{}", uuid::Uuid::new_v4()));
+-        std::fs::create_dir(&directory)?;
+-        Ok(Self {
+-            path: directory.join("result.json"),
+-            directory,
+-            nonce: uuid::Uuid::new_v4().to_string(),
+-        })
+-    }
+-
+-    pub fn wait(&self, timeout: Duration) -> Option<LaunchReply> {
+-        let started = Instant::now();
+-        loop {
+-            if let Ok(bytes) = std::fs::read(&self.path) {
+-                if let Ok(receipt) = serde_json::from_slice::<Receipt>(&bytes) {
+-                    if receipt.nonce == self.nonce {
+-                        return Some(receipt.reply);
+-                    }
+-                }
+-            }
+-            if started.elapsed() >= timeout {
+-                return None;
+-            }
+-            std::thread::sleep(Duration::from_millis(20));
+-        }
+-    }
+-}
+-
+-impl Drop for PendingReceipt {
+-    fn drop(&mut self) {
+-        let _ = std::fs::remove_file(&self.path);
+-        let _ = std::fs::remove_file(self.path.with_extension("pending"));
+-        let _ = std::fs::remove_dir(&self.directory);
+-    }
+ }
+ 
+ impl LaunchRequest {
+@@ -211,17 +172,7 @@
+             helper_has_console,
+         };
+     }
+-    match request.child_command().spawn() {
+-        Ok(child) => LaunchReply::Spawned {
+-            pid: child.id(),
+-            validation_us,
+-            helper_has_console,
+-        },
+-        Err(error) if matches!(error.raw_os_error(), Some(2 | 3)) => LaunchReply::EntryStale,
+-        Err(error) => LaunchReply::Failed {
+-            message: format!("Client process creation failed: {error}"),
+-        },
+-    }
++    super::spawn_child(request, validation_us, helper_has_console)
+ }
+ 
+ /// Called before normal app initialization. Payload parsing failures never fall

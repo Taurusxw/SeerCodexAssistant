@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "repository": "https://github.com/jlcodes99/cockpit-tools.git",
+  "baseline_commit": "2cfe5e51314bfc0bf70bdda1ba08aed82c7dc8bf",
+  "baseline_release": "v1.3.75",
+  "tracked_paths": [
+    "src-tauri/src/modules/process.rs",
+    "src-tauri/src/modules/process_codex_*.rs",
+    "src-tauri/src/modules/codex_instance*.rs",
+    "src-tauri/src/main.rs",
+    "src-tauri/Cargo.toml",
+    "README.md",
+    "LICENSE*"
+  ],
+  "local_files": [
+    "standalone-helper/src/main.rs",
+    "standalone-helper/src/instance_launch.rs",
+    "standalone-helper/src/cockpit_package_launcher.rs",
+    "standalone-helper/patches/package-launcher.patch",
+    "start-codex1.ps1",
+    "instances/instance.ps1"
+  ],
+  "preserve": [
+    "--codex-instance-launch request and receipt format",
+    "strict candidate suspended_job support",
+    "package manifest canonical path validation",
+    "assistant-owned instance paths and paired proxy/timezone"
+  ],
+  "imported_module": "src-tauri/src/modules/process_codex_package_launcher.rs",
+  "vendored_module": "cockpit-upstream/process_codex_package_launcher.rs",
+  "generated_module": "src/cockpit_package_launcher.rs",
+  "patch": "patches/package-launcher.patch",
+  "recipe_files": [
+    "Cargo.toml",
+    "Cargo.lock",
+    "src/main.rs",
+    "src/instance_launch.rs",
+    "patches/package-launcher.patch",
+    "test-package-helper.ps1"
+  ]
+}

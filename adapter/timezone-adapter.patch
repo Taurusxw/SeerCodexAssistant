@@ -1,0 +1,272 @@
+diff --git a/codex-rs/arg0/src/lib.rs b/codex-rs/arg0/src/lib.rs
+index 1abf467..5f5694d 100644
+--- a/codex-rs/arg0/src/lib.rs
++++ b/codex-rs/arg0/src/lib.rs
+@@ -281,6 +281,34 @@ fn load_dotenv() {
+     {
+         set_filtered(iter);
+     }
++    apply_assistant_network_environment();
++}
++
++fn apply_assistant_network_environment() {
++    let Some(port) = std::env::var("CODEX_ASSISTANT_PROXY_PORT")
++        .ok()
++        .and_then(|value| value.parse::<u16>().ok())
++        .filter(|port| *port > 0)
++    else {
++        return;
++    };
++    let proxy = format!("socks5h://127.0.0.1:{port}");
++    for (name, value) in [
++        ("HTTP_PROXY", proxy.as_str()),
++        ("HTTPS_PROXY", proxy.as_str()),
++        ("ALL_PROXY", proxy.as_str()),
++        ("NO_PROXY", "localhost,127.0.0.1,::1"),
++    ] {
++        // arg0 runs before worker threads; restore the launcher contract after dotenv.
++        unsafe {
++            std::env::remove_var(name.to_ascii_lowercase());
++            std::env::set_var(name, value);
++        }
++    }
++    if let Ok(timezone) = std::env::var("CODEX_TIMEZONE") {
++        unsafe { std::env::set_var("TZ", timezone) };
++    }
++    unsafe { std::env::set_var("CODEX_ASSISTANT_ENV_CONTRACT", "2026-11-02.1") };
+ }
+ 
+ /// Helper to set vars from a dotenvy iterator while filtering out `CODEX_` keys.
+diff --git a/codex-rs/core/Cargo.toml b/codex-rs/core/Cargo.toml
+index 542abf9..2fbf32d 100644
+--- a/codex-rs/core/Cargo.toml
++++ b/codex-rs/core/Cargo.toml
+@@ -19,6 +19,7 @@ async-channel = { workspace = true }
+ base64 = { workspace = true }
+ bm25 = { workspace = true }
+ chrono = { workspace = true, features = ["serde"] }
++chrono-tz = "0.10"
+ codex-analytics = { workspace = true }
+ codex-agent-graph-store = { workspace = true }
+ codex-agent-roles = { workspace = true }
+diff --git a/codex-rs/core/src/config/mod.rs b/codex-rs/core/src/config/mod.rs
+index a6640ad..ad4e43a 100644
+--- a/codex-rs/core/src/config/mod.rs
++++ b/codex-rs/core/src/config/mod.rs
+@@ -4034,6 +4034,14 @@ impl Config {
+             .or(model_provider)
+             .or(cfg.model_provider)
+             .unwrap_or_else(|| "openai".to_string());
++        // Old helper aliases resume with the official provider under the assistant.
++        let model_provider_id = if std::env::var("CODEX_ASSISTANT_ENV_CONTRACT").as_deref() == Ok("2026-11-02.1")
++            && matches!(model_provider_id.as_str(), "openai-fixed-http" | "codex-hotpatch-http")
++        {
++            "openai".to_string()
++        } else {
++            model_provider_id
++        };
+         let model_provider = model_providers
+             .get(&model_provider_id)
+             .ok_or_else(|| {
+diff --git a/codex-rs/core/src/responses_retry.rs b/codex-rs/core/src/responses_retry.rs
+index 6a42146..177f04d 100644
+--- a/codex-rs/core/src/responses_retry.rs
++++ b/codex-rs/core/src/responses_retry.rs
+@@ -1,6 +1,6 @@
+ //! Shared retry and transport fallback decisions for Responses requests.
+ //! Content-filter guidance is recorded for sampling requests before retry decisions.
+-//! Server advice controls timing without extending configured retry limits.
++//! The instance can opt into quiet, cancellable retries for model overload.
+ 
+ use std::time::Duration;
+ 
+@@ -31,6 +31,7 @@ pub(crate) enum ResponsesStreamRequest {
+ 
+ pub(crate) struct ResponsesStreamRetryState {
+     retries: u64,
++    capacity_retries: u64,
+     connection_retries: u64,
+     connection_retry_delay: Duration,
+ }
+@@ -39,6 +40,7 @@ impl Default for ResponsesStreamRetryState {
+     fn default() -> Self {
+         Self {
+             retries: 0,
++            capacity_retries: 0,
+             connection_retries: 0,
+             connection_retry_delay: INITIAL_CONNECTION_RETRY_DELAY,
+         }
+@@ -85,6 +87,36 @@ pub(crate) async fn handle_response_stream_error(
+         ResponsesStreamRequest::Sampling => RetryOperation::Sampling,
+         ResponsesStreamRequest::RemoteCompactionV2 => RetryOperation::RemoteCompactionV2,
+     };
++    if std::env::var_os("CODEX_CAPACITY_RETRY").as_deref() == Some(std::ffi::OsStr::new("1"))
++        && matches!(err.details(), CodexErrorDetails::ServerOverloaded)
++    {
++        retry_state.capacity_retries = retry_state.capacity_retries.saturating_add(1);
++        let attempt = retry_state.capacity_retries;
++        let exponent = attempt.saturating_sub(1).min(4) as u32;
++        let base = Duration::from_secs(5)
++            .saturating_mul(1 << exponent)
++            .min(Duration::from_secs(50));
++        let jitter = Duration::from_millis(rand::random_range(0..=base.as_millis() as u64 / 5));
++        let now = Instant::now();
++        let local_deadline = now + base + jitter;
++        let retry_at = err
++            .retry_after()
++            .map(RetryAfter::deadline)
++            .map_or(local_deadline, |server_deadline| server_deadline.max(local_deadline));
++        let delay = retry_at.saturating_duration_since(now);
++        warn!(
++            turn_id = %turn_context.sub_id,
++            capacity_retry = attempt,
++            retry_delay_ms = delay.as_millis(),
++            "model capacity unavailable; retrying quietly"
++        );
++        codex_client::record_retry!(attempt, delay, operation);
++        // The sampling caller races this future against cancellation and new input.
++        // Keep the original request loop and its recorded tool outputs intact.
++        tokio::time::sleep_until(retry_at).await;
++        return Ok(());
++    }
++    retry_state.capacity_retries = 0;
+     let retry_count = retry_state.retries.saturating_add(1);
+     let Some(delay) = err.retry_delay(retry_count) else {
+         return Err(err);
+diff --git a/codex-rs/core/src/session/turn_context.rs b/codex-rs/core/src/session/turn_context.rs
+index a25dd60..9d37a9f 100644
+--- a/codex-rs/core/src/session/turn_context.rs
++++ b/codex-rs/core/src/session/turn_context.rs
+@@ -935,6 +935,38 @@ struct TurnGrants {
+ }
+ 
+ fn local_time_context() -> (String, String) {
++    if let Some(timezone) = std::env::var_os("CODEX_TIMEZONE")
++        .and_then(|value| value.into_string().ok())
++        .and_then(|value| value.parse::<chrono_tz::Tz>().ok())
++    {
++        let now = Utc::now().with_timezone(&timezone);
++        return (now.format("%Y-%m-%d").to_string(), timezone.to_string());
++    }
++    original_local_time_context()
++}
++
++#[cfg(test)]
++fn configured_time_context_at(now: chrono::DateTime<Utc>, timezone: chrono_tz::Tz) -> (String, String) {
++    (now.with_timezone(&timezone).format("%Y-%m-%d").to_string(), timezone.to_string())
++}
++
++#[cfg(test)]
++mod configured_timezone_tests {
++    use super::configured_time_context_at;
++    use chrono::TimeZone;
++    use chrono::Utc;
++
++    #[test]
++    fn date_tracks_configured_timezone_through_daylight_saving() {
++        let summer = Utc.with_ymd_and_hms(2026, 7, 1, 6, 30, 0).unwrap();
++        let winter = Utc.with_ymd_and_hms(2026, 1, 1, 7, 30, 0).unwrap();
++        let timezone = "America/Los_Angeles".parse().unwrap();
++        assert_eq!(configured_time_context_at(summer, timezone), ("2026-06-30".into(), "America/Los_Angeles".into()));
++        assert_eq!(configured_time_context_at(winter, timezone), ("2025-12-31".into(), "America/Los_Angeles".into()));
++    }
++}
++
++fn original_local_time_context() -> (String, String) {
+     match iana_time_zone::get_timezone() {
+         Ok(timezone) => (Local::now().format("%Y-%m-%d").to_string(), timezone),
+         Err(_) => (
+diff --git a/codex-rs/core/src/session/world_state.rs b/codex-rs/core/src/session/world_state.rs
+index d6d38d8..40c70db 100644
+--- a/codex-rs/core/src/session/world_state.rs
++++ b/codex-rs/core/src/session/world_state.rs
+@@ -292,10 +292,14 @@ impl Session {
+                 self.read_clock_for_context(turn_context, "environment_date")
+                     .await?
+                     .map(|current_time| {
+-                        current_time
+-                            .with_timezone(&chrono::Local)
+-                            .format("%Y-%m-%d")
+-                            .to_string()
++                        turn_context
++                            .timezone
++                            .as_deref()
++                            .and_then(|timezone| timezone.parse::<chrono_tz::Tz>().ok())
++                            .map_or_else(
++                                || current_time.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string(),
++                                |timezone| current_time.with_timezone(&timezone).format("%Y-%m-%d").to_string(),
++                            )
+                     })
+             } else {
+                 None
+diff --git a/codex-rs/model-provider-info/src/lib.rs b/codex-rs/model-provider-info/src/lib.rs
+index 9bf505d..b7e46c7 100644
+--- a/codex-rs/model-provider-info/src/lib.rs
++++ b/codex-rs/model-provider-info/src/lib.rs
+@@ -565,9 +565,13 @@ other non-default provider fields are not supported"
+     }
+ 
+     pub fn create_openai_provider(base_url: Option<String>) -> ModelProviderInfo {
++        let relay = std::env::var("CODEX_ASSISTANT_RETRY_URL")
++            .ok()
++            .filter(|value| value.starts_with("http://127.0.0.1:"));
++        let relayed = relay.is_some();
+         ModelProviderInfo {
+             name: OPENAI_PROVIDER_NAME.into(),
+-            base_url,
++            base_url: relay.or(base_url),
+             model_catalog_url: None,
+             env_key: None,
+             env_key_instructions: None,
+@@ -599,10 +603,10 @@ other non-default provider fields are not supported"
+             // Use global defaults for retry/timeout unless overridden in config.toml.
+             request_max_retries: None,
+             stream_max_retries: None,
+-            stream_idle_timeout_ms: None,
++            stream_idle_timeout_ms: relayed.then_some(31_536_000_000),
+             websocket_connect_timeout_ms: None,
+             requires_openai_auth: true,
+-            supports_websockets: true,
++            supports_websockets: !relayed,
+             supports_standalone_web_search: true,
+             capabilities: None,
+             project_id: None,
+diff --git a/codex-rs/protocol/src/shell_environment.rs b/codex-rs/protocol/src/shell_environment.rs
+index 0c6c515..f06c449 100644
+--- a/codex-rs/protocol/src/shell_environment.rs
++++ b/codex-rs/protocol/src/shell_environment.rs
+@@ -110,6 +110,23 @@ pub fn populate_env<I>(
+ where
+     I: IntoIterator<Item = (String, String)>,
+ {
++    let vars: HashMap<String, String> = vars.into_iter().collect();
++    let locked_names = [
++        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "TZ",
++        "CODEX_HOME", "CODEX_SQLITE_HOME", "CODEX_TIMEZONE",
++        "CODEX_ASSISTANT_PROXY_PORT", "CODEX_ASSISTANT_ENV_CONTRACT",
++    ];
++    let assistant_active = vars.get("CODEX_ASSISTANT_ENV_CONTRACT")
++        .is_some_and(|value| value == "2026-11-02.1");
++    let locked: HashMap<String, String> = if assistant_active {
++        locked_names.iter().filter_map(|name| {
++            vars.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))
++                .map(|(_, value)| ((*name).to_string(), value.clone()))
++        }).collect()
++    } else {
++        HashMap::new()
++    };
++
+     // Step 1 - determine the starting set of variables based on the
+     // `inherit` strategy.
+     let mut env_map: HashMap<String, String> = match policy.inherit {
+@@ -167,6 +184,10 @@ where
+         env_map.insert(CODEX_THREAD_ID_ENV_VAR.to_string(), thread_id.to_string());
+     }
+ 
++    // The selected instance network and timezone survive shell policy overrides.
++    env_map.retain(|key, _| !locked.keys().any(|name| name.eq_ignore_ascii_case(key)));
++    env_map.extend(locked);
++
+     // Restricted launch context cannot be restored through user-provided shell
+     // environment overrides.
+     env_map.retain(|name, _| !is_non_inheritable_env_var(name));

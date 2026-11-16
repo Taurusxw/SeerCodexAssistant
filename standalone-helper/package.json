@@ -1,0 +1,11 @@
+{
+  "name": "codex1-node-runtime",
+  "private": true,
+  "engines": {
+    "node": ">=20.18.1"
+  },
+  "dependencies": {
+    "socks": "2.8.10",
+    "undici": "7.30.1"
+  }
+}

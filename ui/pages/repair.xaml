@@ -1,0 +1,56 @@
+<WorkspacePage xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <TabItem Header="修复" AutomationProperties.HelpText="维护修复当前实例">
+    <ScrollViewer x:Name="MaintenanceScroll" Style="{StaticResource PageScroll}">
+      <StackPanel>
+        <TextBlock x:Name="MaintenanceHeading" Text="检查与修复" Style="{StaticResource PageTitle}" />
+        <TextBlock x:Name="MaintenanceIntro" Style="{StaticResource PageIntro}" />
+        <CheckBox x:Name="RepairSandboxCheck" Margin="0,0,0,12" AutomationProperties.Name="修复当前实例 Windows 沙盒">
+          <TextBlock Text="修复 Windows 沙盒（可能需要管理员权限）" FontSize="12" />
+        </CheckBox>
+        <CheckBox x:Name="RepairSharedRuntimeCheck" Margin="0,0,0,12" AutomationProperties.Name="修复桌面共享运行文件">
+          <TextBlock Text="修复桌面共享运行文件（需关闭两个实例及其后台）" FontSize="12" />
+        </CheckBox>
+        <CheckBox x:Name="BuildAdapterCheck" Margin="0,0,0,12" AutomationProperties.Name="编译增强后台（仅在没有可用缓存时执行）">
+          <TextBlock Text="编译增强后台（仅在没有可用缓存时执行）" FontSize="12" />
+        </CheckBox>
+        <Border Padding="12" Margin="0,0,0,12" Style="{StaticResource PanelCard}">
+          <StackPanel>
+            <TextBlock x:Name="MaintenanceStatusText" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite" />
+            <TextBlock x:Name="MaintenanceDetail" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,5,0,0" />
+            <TextBlock x:Name="RepairProgressText" Text="等待开始" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite" />
+            <ProgressBar x:Name="RepairProgressBar" Height="6" Margin="0,8,0,8" Minimum="0" Maximum="100" BorderThickness="0" Background="#E5ECF6" Foreground="{DynamicResource AccentBrush}" AutomationProperties.Name="当前实例修复进度" />
+            <TextBox x:Name="RepairLogBox" Text="尚无检查日志。" Height="140" Padding="10,8" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="{DynamicResource ConsoleBrush}" Foreground="{DynamicResource ConsoleTextBrush}" BorderThickness="0" AutomationProperties.Name="当前实例实时修复日志" />
+          </StackPanel>
+        </Border>
+        <Expander x:Name="RepairResultsExpander" Header="逐项检查结果" IsExpanded="False" Margin="0,0,0,10" AutomationProperties.Name="展开逐项检查结果">
+          <StackPanel Margin="0,8,0,0">
+            <TextBlock x:Name="RepairEmptyText" Text="尚无检查结果。" FontSize="12" Foreground="{DynamicResource MutedBrush}" />
+            <ItemsControl x:Name="RepairResultsList">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate>
+                  <Border Padding="12" Margin="0,0,0,8" Style="{StaticResource PanelCard}">
+                    <StackPanel>
+                      <Grid>
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="*" />
+                          <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Margin="0,0,10,0" />
+                        <TextBlock Grid.Column="1" Text="{Binding StateLabel}" FontSize="12" Foreground="{DynamicResource MutedBrush}" />
+                      </Grid>
+                      <TextBlock Text="{Binding Message}" FontSize="12" Margin="0,5,0,0" />
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </Expander>
+      </StackPanel>
+    </ScrollViewer>
+  </TabItem>
+  <StackPanel x:Name="MaintenanceActions" Orientation="Horizontal" HorizontalAlignment="Right">
+    <Button x:Name="OpenRepairReportButton" Content="修复记录" MinWidth="76" Padding="10,8" Margin="0,0,8,0" AutomationProperties.Name="查看当前实例修复记录" />
+    <Button x:Name="RepairInstanceButton" Content="检查并修复" MinWidth="112" Padding="12,8" Style="{StaticResource PrimaryButton}" />
+  </StackPanel>
+</WorkspacePage>

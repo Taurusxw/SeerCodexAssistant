@@ -1,0 +1,6 @@
+{
+  "app_version": "26.11.9",
+  "core_sha256": "494995CE506B6D3B8FBEB0FDA941BA88E11FF64D662D9F6C4FE3A819B14FF801",
+  "connect_abi": "tag_utf8,mode_utf8,port_uint32",
+  "global_default_port": 57777
+}

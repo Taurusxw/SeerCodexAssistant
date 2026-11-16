@@ -1,0 +1,37 @@
+<WorkspacePage xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <TabItem Header="运行" AutomationProperties.HelpText="关闭与重启当前实例">
+    <ScrollViewer x:Name="PowerScroll" Style="{StaticResource PageScroll}">
+      <StackPanel>
+        <TextBlock Text="运行管理" Style="{StaticResource PageTitle}" />
+        <TextBlock Text="查看窗口和后台状态，关闭或重启当前实例。" Style="{StaticResource PageIntro}" />
+        <Border Padding="12" Margin="0,0,0,12" Style="{StaticResource PanelCard}">
+          <StackPanel>
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <TextBlock x:Name="InstanceNameText" FontSize="16" FontWeight="SemiBold" />
+              <TextBlock x:Name="InstanceStateText" Grid.Column="1" Foreground="{DynamicResource MutedBrush}" />
+            </Grid>
+            <TextBlock x:Name="InstanceStateDetail" FontSize="12" Margin="0,6,0,0" />
+          </StackPanel>
+        </Border>
+        <TextBlock Text="重启套装" Style="{StaticResource SectionTitle}" />
+        <TextBlock x:Name="RestartEnvironmentText" FontSize="12" Margin="0,6,0,4" />
+        <TextBlock Text="使用“启动”页选定的套装，重新核验出口与时区。" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,12" />
+        <Border x:Name="PowerFeedbackPanel" Padding="12,10" Style="{StaticResource PanelCard}">
+          <StackPanel>
+            <TextBlock x:Name="PowerStatusText" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite" />
+            <TextBlock x:Name="PowerDetail" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,5,0,0" />
+            <ProgressBar x:Name="PowerProgressBar" Height="6" Margin="0,10,0,0" Minimum="0" Maximum="100" Visibility="Collapsed" Foreground="{DynamicResource AccentBrush}" AutomationProperties.Name="当前实例关闭与重启进度" />
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+  </TabItem>
+  <StackPanel x:Name="PowerActions" Orientation="Horizontal" HorizontalAlignment="Right">
+    <Button x:Name="CloseInstanceButton" Content="关闭 Codex1" MinWidth="148" Padding="12,8" Margin="0,0,8,0" Style="{StaticResource CloseButton}" />
+    <Button x:Name="RestartInstanceButton" Content="重启 Codex1" MinWidth="124" Padding="12,8" Style="{StaticResource PrimaryButton}" />
+  </StackPanel>
+</WorkspacePage>

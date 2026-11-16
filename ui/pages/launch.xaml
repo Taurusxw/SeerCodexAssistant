@@ -1,0 +1,95 @@
+<WorkspacePage xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <TabItem Header="启动" AutomationProperties.HelpText="选择线路并启动当前实例">
+    <ScrollViewer x:Name="ContentScroll" Style="{StaticResource PageScroll}">
+      <StackPanel>
+        <TextBlock Text="实例启动" Style="{StaticResource PageTitle}" />
+        <TextBlock Text="选择独立线路，启动时核对出口与时区。">
+          <TextBlock.Style>
+            <Style TargetType="TextBlock" BasedOn="{StaticResource PageIntro}">
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding TabStripPlacement, ElementName=WorkspaceTabs}" Value="Top">
+                  <Setter Property="Visibility" Value="Collapsed" />
+                </DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </TextBlock.Style>
+        </TextBlock>
+        <StackPanel x:Name="EnvironmentPanel">
+          <Grid Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <DockPanel>
+              <DockPanel.Style>
+                <Style TargetType="DockPanel">
+                  <Setter Property="Margin" Value="0,0,10,0" />
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding Visibility, ElementName=RegionPickerPanel}" Value="Collapsed">
+                      <Setter Property="Grid.ColumnSpan" Value="2" />
+                      <Setter Property="HorizontalAlignment" Value="Left" />
+                      <Setter Property="MinWidth" Value="260" />
+                      <Setter Property="Margin" Value="0" />
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </DockPanel.Style>
+              <TextBlock x:Name="SourceLabel" Text="线路来源" DockPanel.Dock="Left" Style="{StaticResource MetaLabel}" VerticalAlignment="Center" Margin="0,0,8,0" />
+              <ComboBox x:Name="SourcePicker" Height="34" DisplayMemberPath="Label" VerticalContentAlignment="Center" Padding="8,3" AutomationProperties.Name="线路来源" />
+            </DockPanel>
+            <DockPanel x:Name="RegionPickerPanel" Grid.Column="1" Visibility="Collapsed">
+              <TextBlock Text="地区" DockPanel.Dock="Left" Style="{StaticResource MetaLabel}" VerticalAlignment="Center" Margin="0,0,8,0" />
+              <ComboBox x:Name="RegionPicker" Height="34" DisplayMemberPath="Region" VerticalContentAlignment="Center" Padding="8,3" MaxDropDownHeight="280" AutomationProperties.Name="365VPN 地区" />
+            </DockPanel>
+          </Grid>
+          <Grid Margin="0,0,0,5">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="线路套装" Style="{StaticResource SectionTitle}" />
+            <TextBlock x:Name="CandidateCountText" Grid.Column="1" FontSize="11" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center" />
+          </Grid>
+          <ListBox x:Name="CandidateList" BorderThickness="0" Padding="0" Background="Transparent" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="False" KeyboardNavigation.TabNavigation="Once" AutomationProperties.Name="当前实例启动套装" ItemContainerStyle="{StaticResource CardItem}" ItemTemplate="{StaticResource CandidateTemplate}">
+            <ListBox.ItemsPanel>
+              <ItemsPanelTemplate>
+                <StackPanel />
+              </ItemsPanelTemplate>
+            </ListBox.ItemsPanel>
+          </ListBox>
+          <TextBlock x:Name="EmptyText" Visibility="Collapsed" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,10" />
+          <Grid Margin="0,1,0,8">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="配套时区" FontSize="12" Margin="0,0,12,0" VerticalAlignment="Center" />
+            <TextBox x:Name="TimeZoneBox" Grid.Column="1" Height="34" IsReadOnly="True" Padding="8,5" AutomationProperties.Name="当前实例配套时区" />
+          </Grid>
+          <TextBlock Text="时区随线路匹配。" FontSize="11" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,6" />
+        </StackPanel>
+        <Border x:Name="StatusPanel" Padding="10,8" Margin="0,2,0,0" CornerRadius="7" Background="{DynamicResource RailBrush}">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="15" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Ellipse x:Name="StatusDot" Width="6" Height="6" Fill="{DynamicResource MutedBrush}" VerticalAlignment="Top" Margin="0,6,0,0" />
+            <StackPanel Grid.Column="1">
+              <TextBlock x:Name="StatusText" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite" />
+              <TextBlock x:Name="StatusDetail" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,3,0,0" TextWrapping="Wrap" />
+              <Expander x:Name="ErrorDetails" Header="错误详情" Visibility="Collapsed" Margin="0,6,0,0" AutomationProperties.Name="展开完整错误信息">
+                <TextBox x:Name="ErrorDetailsText" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="180" Padding="7" Margin="0,5,0,0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" FontFamily="Consolas, Microsoft YaHei UI" FontSize="11" AutomationProperties.Name="完整错误信息，可选择并复制" />
+              </Expander>
+            </StackPanel>
+          </Grid>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+  </TabItem>
+  <StackPanel x:Name="LauncherActions" Orientation="Horizontal" HorizontalAlignment="Right">
+    <Button x:Name="BasicStartButton" Content="保底启动" MinWidth="88" Padding="12,8" Margin="0,0,8,0" ToolTip="保留当前账号和所选线路，使用基础后台。未启用增强时区适配和模型繁忙重试；独立沙盒仍需通过兼容检查。" />
+    <Button x:Name="ValidateButton" Content="检测套装" MinWidth="100" Margin="0,0,8,0" />
+    <Button x:Name="StartButton" Content="启动 Codex1" MinWidth="136" Style="{StaticResource PrimaryButton}" />
+  </StackPanel>
+</WorkspacePage>

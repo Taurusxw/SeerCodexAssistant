@@ -1,0 +1,44 @@
+<WorkspacePage xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <TabItem Header="Chat 接入" AutomationProperties.HelpText="连接 ChatGPT 与本地项目">
+    <ScrollViewer x:Name="ChatBridgeScroll" Style="{StaticResource PageScroll}">
+      <StackPanel Margin="0,0,0,12">
+        <TextBlock Text="Chat 接入" Style="{StaticResource PageTitle}" />
+        <TextBlock Text="通过官方隧道把当前项目接入 ChatGPT。" Style="{StaticResource PageIntro}" />
+        <TextBlock Text="当前项目" Style="{StaticResource MetaLabel}" />
+        <TextBox x:Name="ChatProjectPath" IsReadOnly="True" TextWrapping="Wrap" Padding="8,6" Background="{DynamicResource SurfaceBrush}" AutomationProperties.Name="ChatGPT 可访问的项目目录" />
+        <Border Padding="12" Margin="0,12,0,12" Style="{StaticResource PanelCard}">
+          <StackPanel>
+            <TextBlock x:Name="ChatBridgeStatus" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite" />
+            <TextBlock x:Name="ChatBridgeDetail" Margin="0,5,0,10" FontSize="12" Foreground="{DynamicResource MutedBrush}" />
+            <TextBlock x:Name="ChatLocalState" FontSize="12" />
+            <TextBlock x:Name="ChatTunnelState" Margin="0,5,0,0" FontSize="12" />
+            <ProgressBar x:Name="ChatBridgeProgress" IsIndeterminate="True" Height="6" Margin="0,10,0,0" Visibility="Collapsed" Foreground="{DynamicResource AccentBrush}" AutomationProperties.Name="Chat 接入进度" />
+          </StackPanel>
+        </Border>
+        <Expander Header="官方隧道设置" IsExpanded="True" AutomationProperties.Name="官方隧道设置">
+          <StackPanel Margin="0,8,0,0">
+            <TextBlock Text="1. 在官方页面创建隧道，关联 Codex1 对应的 ChatGPT 账号，并创建具有 Tunnels Read 和 Use 权限的运行密钥。" FontSize="12" Margin="0,0,0,8" />
+            <WrapPanel Margin="0,0,0,10">
+              <Button x:Name="ChatTunnelPageButton" Content="创建隧道" Padding="10,6" Margin="0,0,8,4" />
+              <Button x:Name="ChatKeyPageButton" Content="创建运行密钥" Padding="10,6" Margin="0,0,0,4" />
+            </WrapPanel>
+            <TextBlock Text="2. 填入隧道信息并连接。" FontSize="12" Margin="0,0,0,8" />
+            <TextBlock Text="隧道编号" Style="{StaticResource MetaLabel}" />
+            <TextBox x:Name="ChatTunnelId" MinHeight="34" Padding="8,5" AutomationProperties.Name="官方隧道编号" />
+            <TextBlock Text="运行密钥" Style="{StaticResource MetaLabel}" Margin="0,8,0,3" />
+            <PasswordBox x:Name="ChatApiKey" MinHeight="34" Padding="8,5" AutomationProperties.Name="官方隧道运行密钥" />
+            <TextBlock x:Name="ChatSecretHint" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,5,0,8" />
+            <Button x:Name="ChatConnectButton" Content="保存并连接" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Padding="12,6" Margin="0,0,0,12" />
+            <TextBlock Text="3. 在 ChatGPT 添加自定义 MCP 插件，连接方式选择 Tunnel，使用同一隧道，身份验证选择 No authentication。添加后测试读取本项目。" FontSize="12" Margin="0,0,0,8" />
+            <Button x:Name="ChatPluginPageButton" Content="打开 ChatGPT 插件" HorizontalAlignment="Left" Padding="12,6" />
+          </StackPanel>
+        </Expander>
+      </StackPanel>
+    </ScrollViewer>
+  </TabItem>
+  <StackPanel x:Name="ChatBridgeActions" Orientation="Horizontal" HorizontalAlignment="Right">
+    <Button x:Name="ChatStopButton" Content="停止接入" Padding="12,8" Margin="0,0,8,0" ToolTip="停止通过 Chat 接入运行的本地服务及任务" />
+    <Button x:Name="ChatCheckButton" Content="检查连接" Padding="12,8" Margin="0,0,8,0" />
+    <Button x:Name="ChatStartButton" Content="启动本地服务" Padding="12,8" Style="{StaticResource PrimaryButton}" />
+  </StackPanel>
+</WorkspacePage>
