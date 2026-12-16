@@ -1,6 +1,22 @@
 # 雪花Codex助手
 
-雪花Codex助手（SeerCodexAssistant）预置 Codex 和 Codex1，也可以新建独立实例。桌面入口为“雪花Codex助手”，项目目录为 `E:\Codex\AaSeerProject\SeerCodexAssistant`。
+雪花 Codex 助手是一款面向 Windows x64 的第三方 Codex 多实例管理工具。预置 Codex 和 Codex1，也可以新建独立实例，分别管理账号、聊天资料和线路。
+
+## 下载与启动
+
+1. 安装并打开一次 [官方 Codex Windows 应用](https://openai.com/codex/)。
+2. 在 [GitHub Releases](https://github.com/Taurusxw/SeerCodexAssistant/releases/latest) 的附件中下载文件名含 `Windows-x64` 的 ZIP。GitHub 自动生成的两个 Source code 压缩包只含源码。
+3. 将 ZIP 完整解压到可写目录，双击 **雪花Codex助手.exe**。首次启动可保持“现有网络 / 自定义代理”和“保持当前账号”。
+
+[便携版使用说明](distribution/使用说明.md) · [第三方组件与许可](distribution/第三方组件与许可.md) · [安全说明](SECURITY.md) · [参与开发](CONTRIBUTING.md)
+
+便携版使用官方后端和系统时区，随包提供 Python 运行环境。Cockpit、Clash Verge 和 365VPN 按需另行安装。账号和会话保存在当前 Windows 用户的资料目录。分享时请使用原始 ZIP，避免带出个人配置。
+
+仓库未为全部代码指定统一许可证。Cockpit Tools 衍生组件按 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans) 署名、限非商业使用并以相同方式共享。其余第三方组件各自沿用原许可。
+
+## 本机版与源码
+
+以下内容记录本机开发环境和维护方式。便携版不安装本机版的自动更新任务，也不编译增强后台。
 
 Git 仓库保存源码、测试、构建脚本和第三方许可。本机的账号资料、订阅、运行组件、构建缓存和便携包由本地安装或构建生成。克隆后需要在目标电脑配置 Python、官方 Codex 和所用线路。
 

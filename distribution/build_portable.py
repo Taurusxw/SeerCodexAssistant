@@ -42,7 +42,7 @@ def build_package_helper() -> Path:
              '-Ctarget-feature=+crt-static']
     env = dict(os.environ, CARGO_ENCODED_RUSTFLAGS='\x1f'.join(flags))
     subprocess.run(['cargo', 'build', '--locked', '--release', '--bin', 'codex-instance-helper',
-                    '--target-dir', str(target)], cwd=crate, env=env, check=True)
+                    '--bin', 'seer-portable', '--target-dir', str(target)], cwd=crate, env=env, check=True)
     return target / 'release/codex-instance-helper.exe'
 
 
@@ -125,6 +125,9 @@ def populate_stage(stage: Path) -> None:
         [sys.executable, '-X', 'utf8', str(account_builder)], cwd=ROOT, text=True, encoding='utf-8'
     ).strip()
     shutil.copyfile(account_helper, app / 'standalone-helper/seer-cockpit-accounts.exe')
+    # The account helper runs outside Python's DLL search directory. Reuse the
+    # verified embeddable runtime instead of requiring a machine-wide VC install.
+    shutil.copyfile(python / 'vcruntime140.dll', app / 'standalone-helper/vcruntime140.dll')
     activation = {'schema_version': 1, 'relative_path': 'package-launchers/portable/codex-instance-helper.exe',
                   'sha256': hashlib.file_digest(helper.open('rb'), 'sha256').hexdigest()}
     (app / 'standalone-helper/package-launcher-active.json').write_text(json.dumps(activation, indent=2) + '\n', encoding='utf-8')

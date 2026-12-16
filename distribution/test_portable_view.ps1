@@ -4,6 +4,7 @@ $profile=Join-Path $testRoot '.codex'
 $stateRoot=Join-Path $profile 'clash-runtime'
 [void][IO.Directory]::CreateDirectory($stateRoot)
 $oldUserProfile=$env:USERPROFILE
+$oldLocalAppData=$env:LOCALAPPDATA
 
 function Write-TestJson {
     param([string]$Path,$Value)
@@ -20,6 +21,8 @@ function Get-Codex1EnvironmentCandidates {
 
 try {
     $env:USERPROFILE=$testRoot
+    $env:LOCALAPPDATA=Join-Path $testRoot 'Local'
+    . (Join-Path $PSScriptRoot '..\instances\registry.ps1')
     . (Join-Path $PSScriptRoot '..\proxy\view.ps1')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'portable-core.ps1') -Destination $testRoot
     . (Join-Path $testRoot 'portable-core.ps1')
@@ -110,6 +113,7 @@ try {
     'Portable view regressions passed (75–78).'
 } finally {
     $env:USERPROFILE=$oldUserProfile
+    $env:LOCALAPPDATA=$oldLocalAppData
     $resolved=(Resolve-Path -LiteralPath $testRoot).ProviderPath
     if($resolved -eq $testRoot){Remove-Item -LiteralPath $resolved -Recurse -Force}
 }

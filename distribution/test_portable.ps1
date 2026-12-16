@@ -91,6 +91,9 @@ try {
     if(-not (Test-Path -LiteralPath (Join-Path $AppRoot 'standalone-helper\seer-cockpit-accounts.exe') -PathType Leaf)){
         throw 'Portable package lacks the Cockpit account component.'
     }
+    $bundledRuntime=Get-FileHash -LiteralPath (Join-Path $AppRoot 'runtime\python\vcruntime140.dll')
+    $accountRuntime=Get-FileHash -LiteralPath (Join-Path $AppRoot 'standalone-helper\vcruntime140.dll')
+    if($accountRuntime.Hash -ne $bundledRuntime.Hash){throw 'Cockpit runtime does not match the embedded runtime.'}
     $renders=@()
     foreach($size in @(@(704,720),@(504,521))){
         $surface=$window.Content;$width=$size[0];$height=$size[1]
