@@ -3,8 +3,10 @@ $ErrorActionPreference='Stop'
 $project=Split-Path -Parent $PSScriptRoot
 . (Join-Path $project 'launcher-core.ps1')
 $installed=Get-CodexInstalledVersion
-$patchHash=(Get-FileHash -LiteralPath (Join-Path $project 'adapter\timezone-adapter.patch') -Algorithm SHA256).Hash
-$key=$installed.Version+'-p'+$patchHash.Substring(0,12).ToLowerInvariant()
+. (Join-Path $project 'adapter\sandbox-runtime.ps1')
+$identity=Get-CodexAdapterBuildIdentity -Version $installed.Version -PatchPath (Join-Path $project 'adapter\timezone-adapter.patch')
+$patchHash=$identity.PatchSha256
+$key=$identity.AdapterKey
 $original=Join-Path $env:USERPROFILE ('.codex1\adapters\'+$key)
 $originalManifest=Join-Path $original 'adapter.json'
 if(-not (Test-Path -LiteralPath $originalManifest -PathType Leaf)){throw 'This integration fixture requires an existing matching adapter; it never builds or changes the user cache.'}
@@ -59,7 +61,7 @@ try {
     foreach($selected in $script:parityProfiles){
         [void][IO.Directory]::CreateDirectory($selected)
         [IO.File]::WriteAllText((Join-Path $selected 'auth.json'),('account-for-'+[IO.Path]::GetFileName($selected)))
-        $preflight=& (Join-Path $PSScriptRoot 'test-launcher-independent.ps1') -ProfileDir $selected -EnvironmentId $EnvironmentId
+        $preflight=& (Join-Path $PSScriptRoot 'test-launcher-independent.ps1') -ProfileDir $selected -EnvironmentId $EnvironmentId -Enhanced
         if($preflight.Status -ne 'passed' -or $preflight.AdapterStatus -ne 'seeded'){throw 'A preset profile did not pass the actual configured package preflight with its own code cache.'}
     }
     $env:APPDATA=$fixtureAppData
@@ -94,7 +96,7 @@ try {
         [IO.File]::WriteAllText($packet.result_path,(@{nonce=$packet.nonce;reply=@{status='spawned';pid=(80000+$script:launchPackets.Count)}}|ConvertTo-Json -Depth 4))
     }
     foreach($selected in $script:parityProfiles){
-        $launched=& ($startAst.GetScriptBlock()) -ProfileDir $selected -EnvironmentId $EnvironmentId -Start
+        $launched=& ($startAst.GetScriptBlock()) -ProfileDir $selected -EnvironmentId $EnvironmentId -Start -Enhanced
         if($launched.Status -ne 'spawned' -or $launched.ProfileDir -ne $selected){throw 'Configured startup returned another profile.'}
         if([IO.File]::ReadAllText((Join-Path $selected 'auth.json')) -ne ('account-for-'+[IO.Path]::GetFileName($selected))){throw 'Configured startup changed login data.'}
     }
@@ -102,7 +104,7 @@ try {
     for($index=0;$index -lt 2;$index++){
         $packet=$script:launchPackets[$index];$values=@{};foreach($pair in $packet.env){$values[$pair[0]]=$pair[1]}
         $expected=$script:parityProfiles[$index]
-        if($packet.codex_home -ne $expected -or $values.CODEX_SQLITE_HOME -ne $expected -or $values.CODEX_CAPACITY_RETRY -ne '1' -or $script:attachedOwners[$index].ProfileDir -ne $expected -or $script:attachedOwners[$index].OwnerPid -ne (80001+$index)){throw 'Configured startup mixed account, storage, retry or proxy owner.'}
+        if($packet.codex_home -ne $expected -or $values.CODEX_SQLITE_HOME -ne $expected -or $values.CODEX_CAPACITY_RETRY -or $script:attachedOwners[$index].ProfileDir -ne $expected -or $script:attachedOwners[$index].OwnerPid -ne (80001+$index)){throw 'Configured startup mixed account, storage, capacity policy or proxy owner.'}
         if($script:verifiedLaunches[$index].ProfileDir -ne $expected -or $script:verifiedLaunches[$index].ProcessId -ne (80001+$index) -or $script:verifiedLaunches[$index].ProxyPort -ne (45110+$index)){throw 'Startup skipped verification of the actual client and selected proxy.'}
         if($script:verifiedBackends[$index].ProfileDir -ne $expected -or $script:verifiedBackends[$index].ProcessId -ne (80001+$index) -or $script:verifiedBackends[$index].ProxyPort -ne (45110+$index) -or $script:verifiedBackends[$index].TimeZone -ne $values.TZ){throw 'Startup skipped the post-dotenv backend environment check.'}
     }

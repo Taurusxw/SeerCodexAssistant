@@ -7,6 +7,31 @@
     $package
 }
 
+function Read-CodexUpdateStatus {
+    param([string]$Directory=(Join-Path $env:LOCALAPPDATA 'SeerCodexAssistant\updates'))
+    $file=Join-Path $Directory 'status.json'
+    if([IO.File]::Exists($file)){
+        try { [IO.File]::ReadAllText($file) | ConvertFrom-Json -ErrorAction Stop } catch { return }
+    }
+}
+
+function Format-CodexDesktopVersion {
+    param($Installed,$Update)
+    $version=[string]$Installed.Package.Version
+    if(-not $version){return}
+    $label="桌面版 $version"
+    $pending=$null
+    if([version]::TryParse([string]$Update.desktop.pending,[ref]$pending) -and $pending -gt [version]$version){
+        $label="Codex $version · 退出后启用 $pending"
+    }elseif($Update.desktop.state -eq 'failed'){
+        $label+=' · 桌面版更新未完成'
+    }elseif($Update.cli.state -eq 'failed'){
+        $label+=' · 独立 CLI 更新未完成'
+    }
+    if($Installed.Version){$label+=" · 内置 CLI $($Installed.Version)"}
+    $label
+}
+
 function Get-CodexDesktopBundledCliPath {
     param($Package=(Get-CodexDesktopPackage))
     foreach($relative in @('app\resources\codex.exe','app\resources\bin\codex.exe','app\resources\bin\codex')){
@@ -71,9 +96,6 @@ function Get-CodexCliVersion {
 
 function Get-CodexInstalledVersion {
     param([switch]$AllowUnknownVersion,$Package=(Get-CodexDesktopPackage))
-    if($script:CodexDefaultDesktopInstall -and $script:CodexDefaultDesktopInstall -ine $package.InstallLocation){
-        $script:CodexDefaultDesktopParts=$null
-    }
     $path=Get-CodexDesktopBundledCliPath -Package $package
     if(-not $path){throw '已安装的 Codex 缺少可识别的官方后端。'}
     $file=Get-Item -LiteralPath $path -ErrorAction Stop
@@ -90,11 +112,11 @@ function Get-CodexInstalledVersion {
 
 function Get-CodexDefaultAppDataDirectory {
     param($Package)
-    if($Package -and $script:CodexDefaultDesktopInstall -ine $Package.InstallLocation){
+    if(-not $Package){$Package=Get-CodexDesktopPackage}
+    if($script:CodexDefaultDesktopInstall -ine $Package.InstallLocation){
         $script:CodexDefaultDesktopParts=$null
     }
     if (-not $script:CodexDefaultDesktopParts) {
-        if(-not $Package){$Package=Get-CodexDesktopPackage}
         $resources = Join-Path $package.InstallLocation 'app\resources'
         $ini = Join-Path $resources 'owl-app.ini'
         if (Test-Path -LiteralPath $ini -PathType Leaf) {

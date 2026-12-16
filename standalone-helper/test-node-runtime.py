@@ -28,6 +28,7 @@ else:
 def clean_env():
     excluded = {
         'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'NODE_OPTIONS',
+        'NODE_PATH', 'NODE_REPL_NODE_MODULE_DIRS',
         'TZ', 'CODEX_TIMEZONE', 'CODEX_HOME', 'OPENAI_API_KEY', 'CODEX_API_KEY',
         'CODEX_ACCESS_TOKEN',
     }
@@ -136,7 +137,6 @@ class NodeRuntimeTests(unittest.TestCase):
             'TZ': 'America/Los_Angeles',
             'ALL_PROXY': proxy or f'socks5h://127.0.0.1:{self.proxy.server_address[1]}',
             'NO_PROXY': no_proxy,
-            'NODE_REPL_NODE_MODULE_DIRS': str(NODE.parent / 'node_modules'),
         })
         result = subprocess.run(
             [str(NODE), '--require', str(MODULE), '-e', code], env=env,
@@ -167,7 +167,7 @@ class NodeRuntimeTests(unittest.TestCase):
         self.assertEqual(result[1]['body'], '{"ok":true}')
         self.assertTrue(all(item['body'] == '' for item in result[2:5]))
 
-    def test_no_proxy_applies_to_http_and_fetch(self):
+    def test_proxy_and_no_proxy_apply_to_http_and_fetch(self):
         url = json.dumps(f'http://127.0.0.1:{self.http.server_port}/ok')
         before = len(self.proxy.connections)
         code = '''(async () => {
@@ -181,17 +181,24 @@ class NodeRuntimeTests(unittest.TestCase):
           const second = await (await fetch(URL)).text();
           console.log(JSON.stringify([body, second]));
         })().catch(error => {console.error(error); process.exitCode = 1;});'''
-        self.assertEqual(self.node(code.replace('URL', url), no_proxy='localhost,127.0.0.1,::1'),
-                         ['{"ok":true}', '{"ok":true}'])
-        self.assertEqual(len(self.proxy.connections), before)
+        expected = ['{"ok":true}', '{"ok":true}']
+        code = code.replace('URL', url)
+        self.assertEqual(self.node(code), expected)
+        self.assertEqual(self.proxy.connections[before:], [self.http.server_address] * 2)
+        self.assertEqual(self.node(code, no_proxy='localhost,127.0.0.1,::1'), expected)
+        self.assertEqual(len(self.proxy.connections), before + 2)
 
     def test_proxy_failure_does_not_fall_back_to_direct(self):
         url = json.dumps(f'http://127.0.0.1:{self.http.server_port}/must-not-connect-directly')
         with socket.socket() as closed:
             closed.bind(('127.0.0.1', 0))
             proxy = f'socks5h://127.0.0.1:{closed.getsockname()[1]}'
-            code = 'fetch(' + url + ').then(() => console.log(false), () => console.log(true))'
-            self.assertTrue(self.node(code, proxy=proxy))
+            code = '''Promise.all([
+              new Promise(resolve => require('node:http').get(URL, () => resolve(false))
+                .on('error', () => resolve(true))),
+              fetch(URL).then(() => false, () => true),
+            ]).then(results => console.log(JSON.stringify(results)))'''
+            self.assertEqual(self.node(code.replace('URL', url), proxy=proxy), [True, True])
         self.assertNotIn('/must-not-connect-directly', self.http.requests)
 
     def test_runtime_config_errors_stop_the_wrapper(self):

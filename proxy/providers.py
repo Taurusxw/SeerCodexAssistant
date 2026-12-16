@@ -8,6 +8,7 @@ import time
 
 from clash import catalog as clash
 from vpn365 import catalog as vpn365
+from vpn365 import core_paths
 from proxy import routing
 from proxy.sessions import read_owned_ready
 
@@ -23,7 +24,17 @@ def source(identifier: str) -> str:
     return "365vpn" if identifier.startswith("365vpn-") else "clash"
 
 
-def _catalog_signature(root: Path) -> list:
+def _routing_inputs(root: Path) -> tuple[list[Path], str]:
+    files = []
+    try:
+        files.append(clash.engine_path())
+        files.append(routing.geoip_source(root))
+    except ValueError as error:
+        return files, str(error)
+    return files, ""
+
+
+def _catalog_signature(root: Path, routing_files: list[Path]) -> list:
     files = [
         Path(__file__), Path(clash.__file__), Path(vpn365.__file__), clash.PRESETS,
         Path(routing.__file__), routing.POLICY_PATH,
@@ -31,13 +42,10 @@ def _catalog_signature(root: Path) -> list:
         Path(vpn365.__file__).with_name("compatibility.json"),
         root / "profiles.yaml", root / "clash-verge.yaml",
         Path(os.environ["APPDATA"]) / "365VPN/.config.dat",
-        Path(os.environ.get("ProgramW6432", r"C:\Program Files")) / "365VPN/core.dll",
+        *core_paths(),
     ]
     files.extend(sorted((root / "profiles").glob("*")))
-    try:
-        files.append(clash.engine_path())
-    except ValueError:
-        pass
+    files.extend(routing_files)
     result = []
     for path in files:
         try:
@@ -64,11 +72,10 @@ def _associate(rows: list[dict], state: dict) -> list[dict]:
 
 
 def candidates(clash_root: Path, state_root: Path, *, clash_only: bool = False, refresh: bool = False) -> list[dict]:
-    if clash_only:
-        return clash.candidates(clash_root, state_root)
-    signature = _catalog_signature(clash_root)
+    routing_files, routing_error = _routing_inputs(clash_root)
+    signature = None if clash_only else _catalog_signature(clash_root, routing_files)
     cache = state_root / "catalog-cache.json"
-    if not refresh:
+    if not clash_only and not refresh:
         try:
             saved = json.loads(cache.read_text(encoding="utf-8"))
             age = time.time() - saved["saved_at"]
@@ -79,9 +86,17 @@ def candidates(clash_root: Path, state_root: Path, *, clash_only: bool = False, 
         except (OSError, ValueError, KeyError, TypeError):
             pass
     rows = list(clash.candidates(clash_root, state_root))
-    rows.extend(vpn365.candidates(state_root))
+    if not clash_only:
+        rows.extend(vpn365.candidates(state_root))
+    if routing_error:
+        for row in rows:
+            if row.get("IsSelectable"):
+                row.update(IsSelectable=False, Description=routing_error, Summary=routing_error,
+                           StatusText="配置不可用", StatusBrush="#9A5700")
+    if clash_only:
+        return rows
     _associate(rows, {"environments": {}})
-    if _catalog_signature(clash_root) == signature:
+    if _catalog_signature(clash_root, _routing_inputs(clash_root)[0]) == signature:
         # This file contains the same public fields shown by the launcher, never node bootstrap.
         try:
             clash.atomic_json(cache, {"schema": 1, "saved_at": time.time(), "signature": signature, "candidates": rows})
@@ -90,14 +105,19 @@ def candidates(clash_root: Path, state_root: Path, *, clash_only: bool = False, 
     return _associate(rows, clash.read_state(state_root))
 
 
+def require_ready_association(root: Path, identifier: str, session: str, owner_pid: int | None) -> dict:
+    ready = read_owned_ready(root, session, owner_pid)
+    if ready.get("EnvironmentId") != identifier or ready.get("Source") != source(identifier):
+        raise ValueError("本次线路与待保存的记录不一致。")
+    return ready
+
+
 def remember(root: Path, identifier: str, zone: str, ip: str, location: str,
              *, session: str | None = None, owner_pid: int | None = None) -> None:
     if not isinstance(identifier, str) or not identifier:
         raise ValueError("缺少待保存的线路编号。")
     if session is not None:
-        ready = read_owned_ready(root, session, owner_pid)
-        if ready.get("EnvironmentId") != identifier or ready.get("Source") != source(identifier):
-            raise ValueError("本次线路与待保存的记录不一致。")
+        require_ready_association(root, identifier, session, owner_pid)
     elif source(identifier) == "365vpn":
         vpn365.get_region(identifier)
     else:

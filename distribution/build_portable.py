@@ -3,10 +3,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import uuid
 import zipfile
+
+from fetch_runtime import WHEEL_FILES
 
 ROOT = Path(__file__).resolve().parents[1]
 WORK = ROOT / '.runtime' / 'portable-build'
@@ -29,21 +34,38 @@ def ps_edit(path: Path, before: str, after: str, count: int = 1) -> None:
     path.write_bytes(b'\xef\xbb\xbf' + text.replace(before, after, count).replace('\n', '\r\n').encode('utf-8'))
 
 
+def build_package_helper() -> Path:
+    crate = ROOT / 'standalone-helper'
+    target = WORK / 'rust'
+    flags = [f'--remap-path-prefix={Path.home()}=/build/user',
+             f'--remap-path-prefix={ROOT}=/build/workspace', '-C', 'strip=symbols',
+             '-Ctarget-feature=+crt-static']
+    env = dict(os.environ, CARGO_ENCODED_RUSTFLAGS='\x1f'.join(flags))
+    subprocess.run(['cargo', 'build', '--locked', '--release', '--bin', 'codex-instance-helper',
+                    '--target-dir', str(target)], cwd=crate, env=env, check=True)
+    return target / 'release/codex-instance-helper.exe'
+
+
 def populate_stage(stage: Path) -> None:
     app = stage / 'app'
     app.mkdir(parents=True)
     for name in ('desktop-start.ps1', 'launcher-core.ps1', 'launcher-ui.ps1', 'start-codex1.ps1', 'codex1-icon.ico'):
         copy(name, app)
+    for name in ('instances/taskbar.cs', 'ui/assistant.ico', 'ui/codex.ico', 'ui/codex1.ico'):
+        copy(name, app)
     # User profiles, .runtime, source checkouts, tests and local documents are never inputs.
     for folder in ('ui', 'instances', 'proxy', 'clash', 'vpn365', 'diagnostics', 'maintenance', 'modeltrace', 'chat-bridge', 'repair'):
-        for source in sorted((ROOT / folder).rglob('*')):
-            relative = source.relative_to(ROOT)
-            if any(p in {'__pycache__', '.git', 'node_modules', '.runtime'} for p in relative.parts):
-                continue
-            if source.is_file() and not source.name.startswith('test') and source.suffix in {'.ps1', '.py', '.mjs', '.json', '.xaml'}:
-                copy(relative.as_posix(), app)
+        for directory, children, files in (ROOT / folder).walk():
+            children[:] = [name for name in children if not name.startswith('.') and name not in {'__pycache__', 'node_modules'}]
+            for name in files:
+                source = directory / name
+                if source == ROOT / 'maintenance/update-codex.ps1':
+                    continue  # The updater belongs to the local Windows installation.
+                if not name.startswith('test') and source.suffix in {'.ps1', '.py', '.mjs', '.json', '.xaml'}:
+                    copy(source.relative_to(ROOT).as_posix(), app)
     for name in ('adapter/sandbox-runtime.ps1', 'strict-network/winjob.py', 'standalone-helper/package-launcher.ps1',
-                 'third_party/ModelTrace/fingerprint.py', 'third_party/ModelTrace/data/unified_bank.json',
+                 'third_party/ModelTrace/fingerprint.py', 'third_party/ModelTrace/v6_portable.py',
+                 'third_party/ModelTrace/data/unified_bank.json',
                  'third_party/ModelTrace/LICENSE', 'third_party/webcodex/LICENSE',
                  'third_party/webcodex/runtime/release.json'):
         copy(name, app)
@@ -74,17 +96,10 @@ def populate_stage(stage: Path) -> None:
     ps_edit(app / 'proxy/ui.ps1', "$resolved.StatusText = '已关联时区'",
             "$resolved.StatusText = if($Context.EnvironmentId -eq 'portable-native'){'使用系统时区'}else{'已关联时区'}")
     ps_edit(app / 'proxy/ui.ps1', "$candidateCountText.Text = if ($state.Source -eq '365vpn')",
-            "$candidateCountText.Text = if($state.Source -eq 'system'){'官方后端 · 当前网络'}elseif ($state.Source -eq '365vpn')")
+            "$candidateCountText.Text = if($state.Source -eq 'system' -and $visible.Count){\"官方后端 · $($visible[0].Label)\"}elseif ($state.Source -eq '365vpn')")
     ps_edit(app / 'proxy/ui.ps1', "Set-LauncherStatus -Title '套装已载入' -Detail '启动时会核验线路出口并匹配时区。'",
-            "if($state.Source -eq 'system'){Set-LauncherStatus -Title '可以直接启动' -Detail '使用本机官方 Codex、当前账号与网络设置。'}else{Set-LauncherStatus -Title '套装已载入' -Detail '启动时会核验线路出口并匹配时区。'}")
-    ps_edit(app / 'instances/tasks-ui.ps1', "$detail=if($data.LaunchMode -eq 'basic')",
-            "$detail=if($data.LaunchMode -eq 'portable'){'使用官方后端，账号和网络由本机配置。'}elseif($data.LaunchMode -eq 'basic')")
-    ps_edit(app / 'ui/pages/launch.xaml', '时区随线路匹配。',
-            '现有网络使用系统时区，独立线路按出口匹配。')
+            "if($state.Source -eq 'system'){Set-LauncherStatus -Title '已选择网络' -Detail \"$($selected.Label) · 检测或启动时核验官方 Codex 后端。\"}else{Set-LauncherStatus -Title '套装已载入' -Detail '启动时会核验线路出口并匹配时区。'}")
     ps_edit(app / 'ui/theme.xaml', 'Text="代理 "', 'Text="网络 "')
-    ps_edit(app / 'ui/workspace.ps1', '启动时核对版本和沙盒兼容性。', '便携版默认使用本机官方后端。')
-    ps_edit(app / 'ui/pages/repair.xaml', '<CheckBox x:Name="BuildAdapterCheck"',
-            '<CheckBox x:Name="BuildAdapterCheck" Visibility="Collapsed"')
     python = app / 'runtime/python'
     python.mkdir(parents=True)
     archive = WORK / 'downloads/python-3.13.17-embed-amd64.zip'
@@ -94,17 +109,22 @@ def populate_stage(stage: Path) -> None:
         source.extractall(python)
     site = python / 'Lib/site-packages'
     site.mkdir(parents=True)
-    wheels = sorted((WORK / 'wheels').glob('*.whl'))
-    if len(wheels) != 5:
-        raise RuntimeError('Expected five pinned runtime wheels')
-    for wheel in wheels:
+    for filename in WHEEL_FILES:
+        wheel = WORK / 'wheels' / filename
+        if not wheel.is_file():
+            raise RuntimeError(f'Missing pinned runtime wheel: {filename}')
         with zipfile.ZipFile(wheel) as source:
             source.extractall(site)
     (python / 'python313._pth').write_text('python313.zip\n.\nLib/site-packages\n../..\nimport site\n', encoding='utf-8')
     binaries = WORK / 'rust/release'
     helper = app / 'standalone-helper/package-launchers/portable/codex-instance-helper.exe'
     helper.parent.mkdir(parents=True)
-    shutil.copyfile(binaries / 'codex-instance-helper.exe', helper)
+    shutil.copyfile(build_package_helper(), helper)
+    account_builder = ROOT / 'standalone-helper/build-cockpit-accounts.py'
+    account_helper = subprocess.check_output(
+        [sys.executable, '-X', 'utf8', str(account_builder)], cwd=ROOT, text=True, encoding='utf-8'
+    ).strip()
+    shutil.copyfile(account_helper, app / 'standalone-helper/seer-cockpit-accounts.exe')
     activation = {'schema_version': 1, 'relative_path': 'package-launchers/portable/codex-instance-helper.exe',
                   'sha256': hashlib.file_digest(helper.open('rb'), 'sha256').hexdigest()}
     (app / 'standalone-helper/package-launcher-active.json').write_text(json.dumps(activation, indent=2) + '\n', encoding='utf-8')
@@ -113,7 +133,9 @@ def populate_stage(stage: Path) -> None:
         copy('distribution/' + filename, stage, filename)
     # Keep the modified launcher sources and upstream notices beside their license.
     for name in ('Cargo.toml', 'Cargo.lock', 'src/main.rs', 'src/cockpit_package_launcher.rs',
-                 'src/instance_launch.rs', 'src/bin/seer-portable.rs', 'cockpit-upstream/README.upstream.md'):
+                 'src/instance_launch.rs', 'src/bin/seer-portable.rs', 'cockpit-upstream/README.upstream.md',
+                 'cockpit-upstream.json', 'build-cockpit-accounts.py',
+                 'cockpit-profile-accounts.rs', 'cockpit-profile-accounts-main.rs'):
         copy('standalone-helper/' + name, stage, 'licenses/Cockpit-Tools/' + name)
     cc = WORK / 'downloads/CC-BY-NC-SA-4.0.txt'
     if not cc.is_file():

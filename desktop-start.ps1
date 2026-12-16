@@ -1,11 +1,15 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([switch]$StartMinimized)
+
+$ErrorActionPreference = 'Stop'
 try {
     $ui = Join-Path $PSScriptRoot 'launcher-ui.ps1'
     if (-not (Test-Path -LiteralPath $ui -PathType Leaf)) { throw 'The launcher UI was not found.' }
     if ([Threading.Thread]::CurrentThread.ApartmentState -eq 'STA') {
-        & $ui
+        & $ui -StartMinimized:$StartMinimized
     } else {
-        & powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $ui
+        $options=@()
+        if($StartMinimized){$options+='-StartMinimized'}
+        & powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $ui @options
         if ($LASTEXITCODE -ne 0) { throw "The launcher UI exited with code $LASTEXITCODE." }
     }
 } catch {

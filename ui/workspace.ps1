@@ -2,17 +2,11 @@
     launch = @{
         RefreshLabel = '刷新线路'
         Refresh = { Reset-LauncherRunState; Refresh-LauncherCandidates -Force }
-        Hint = '启动时核对版本和沙盒兼容性。'
-    }
-    runtime = @{
-        RefreshLabel = '刷新状态'
-        Refresh = { Refresh-MaintenanceState }
-        Hint = '实例完全退出时，当前任务会随之结束。'
+        Hint = '默认使用基础后台和系统时区。'
     }
     repair = @{
         RefreshLabel = '刷新状态'
         Refresh = { Refresh-MaintenanceState }
-        Hint = '实例运行时仅检查，关闭后可修复。'
     }
     chat = @{ Scope = 'Codex1' }
     diagnostics = @{
@@ -49,7 +43,9 @@ function New-LauncherWorkspaceWindow {
             $null = $actions.AppendChild($shell.ImportNode($toolbar, $true))
         }
     }
-    [Windows.Markup.XamlReader]::Parse($shell.OuterXml)
+    $window=[Windows.Markup.XamlReader]::Parse($shell.OuterXml)
+    $window.Icon=[Windows.Media.Imaging.BitmapFrame]::Create([uri](Join-Path $PSScriptRoot 'assistant.ico'))
+    return $window
 }
 
 function Update-LauncherWorkspace {
@@ -59,6 +55,7 @@ function Update-LauncherWorkspace {
     if (-not $page) { return }
     $fixedAccount = $page.Scope -eq 'Codex1'
     $Window.FindName('InstancePicker').Visibility = if ($fixedAccount) { 'Collapsed' } else { 'Visible' }
+    $Window.FindName('InstanceActions').Visibility = $Window.FindName('InstancePicker').Visibility
     $Window.FindName('ContextStrip').Visibility = if ($fixedAccount) { 'Collapsed' } else { 'Visible' }
     $Window.FindName('ChatScopeBadge').Visibility = if ($fixedAccount) { 'Visible' } else { 'Collapsed' }
     foreach ($toolbar in $Window.FindName('WorkspaceActions').Children) {
@@ -72,8 +69,34 @@ function Update-LauncherWorkspace {
     $hint.Visibility = if ($page.Hint) { 'Visible' } else { 'Collapsed' }
 }
 
+function Get-LauncherGoalFileText {
+    param([Parameter(Mandatory)][string[]]$Paths)
+    $references = foreach ($path in $Paths) {
+        $file = Get-Item -LiteralPath $path -ErrorAction Stop
+        if ($file -isnot [IO.FileInfo]) { throw '请选择文件。' }
+        '"' + $file.FullName + '"'
+    }
+    "请先读取以下本机文件，再完成我的目标。`r`n" + ($references -join "`r`n")
+}
+
 function Initialize-LauncherWorkspace {
     param($Window)
+    $Window.FindName('CopyGoalFilesButton').Add_Click({
+        param($sender, $event)
+        $owner = [Windows.Window]::GetWindow($sender)
+        $hint = $owner.FindName('GoalFilesHint')
+        $picker = [Microsoft.Win32.OpenFileDialog]::new()
+        $picker.Title = '选择目标要读取的本机文件'
+        $picker.Multiselect = $true
+        if ($picker.ShowDialog($owner) -ne $true) { return }
+        try {
+            $text = Get-LauncherGoalFileText -Paths $picker.FileNames
+            [Windows.Clipboard]::SetText($text)
+            $hint.Text = "已复制 $($picker.FileNames.Count) 个文件路径，粘贴到目标正文即可。"
+        } catch {
+            $hint.Text = '复制失败，请检查文件和剪贴板后重试。'
+        }
+    })
     $root = $Window.FindName('LauncherRoot')
     $tabs = $Window.FindName('WorkspaceTabs')
     $root.Add_SizeChanged({

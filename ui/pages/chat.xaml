@@ -3,7 +3,7 @@
     <ScrollViewer x:Name="ChatBridgeScroll" Style="{StaticResource PageScroll}">
       <StackPanel Margin="0,0,0,12">
         <TextBlock Text="Chat 接入" Style="{StaticResource PageTitle}" />
-        <TextBlock Text="通过官方隧道把当前项目接入 ChatGPT。" Style="{StaticResource PageIntro}" />
+        <TextBlock Text="Chat 接入默认关闭。需要从 ChatGPT 访问本项目时，点击“启动本地服务”。" Style="{StaticResource PageIntro}" />
         <TextBlock Text="当前项目" Style="{StaticResource MetaLabel}" />
         <TextBox x:Name="ChatProjectPath" IsReadOnly="True" TextWrapping="Wrap" Padding="8,6" Background="{DynamicResource SurfaceBrush}" AutomationProperties.Name="ChatGPT 可访问的项目目录" />
         <Border Padding="12" Margin="0,12,0,12" Style="{StaticResource PanelCard}">
@@ -15,7 +15,7 @@
             <ProgressBar x:Name="ChatBridgeProgress" IsIndeterminate="True" Height="6" Margin="0,10,0,0" Visibility="Collapsed" Foreground="{DynamicResource AccentBrush}" AutomationProperties.Name="Chat 接入进度" />
           </StackPanel>
         </Border>
-        <Expander Header="官方隧道设置" IsExpanded="True" AutomationProperties.Name="官方隧道设置">
+        <Expander x:Name="ChatTunnelSettings" Header="官方隧道设置" IsExpanded="False" AutomationProperties.Name="官方隧道设置">
           <StackPanel Margin="0,8,0,0">
             <TextBlock Text="1. 在官方页面创建隧道，关联 Codex1 对应的 ChatGPT 账号，并创建具有 Tunnels Read 和 Use 权限的运行密钥。" FontSize="12" Margin="0,0,0,8" />
             <WrapPanel Margin="0,0,0,10">

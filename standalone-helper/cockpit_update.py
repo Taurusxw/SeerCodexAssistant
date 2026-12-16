@@ -12,6 +12,9 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+# The package activation process cannot rely on a runtime DLL from the desktop's PATH.
+MSVC_CRT = 'target.x86_64-pc-windows-msvc.rustflags=["-Ctarget-feature=+crt-static"]'
+
 
 class ReviewRequired(ValueError):
     pass
@@ -99,6 +102,7 @@ def apply_patch(crate: Path, patch: Path, log: Path) -> None:
 
 def fingerprint(helper: Path, manifest: dict, source: bytes, license_text: bytes) -> str:
     digest = hashlib.sha256()
+    digest.update(MSVC_CRT.encode("ascii") + b"\0")
     for relative in manifest["recipe_files"]:
         digest.update(relative.encode("utf-8") + b"\0")
         digest.update((helper / relative).read_bytes())
@@ -195,10 +199,21 @@ def publish(helper: Path, manifest: dict, report: dict, crate: Path, stage: Path
     return {**report, "Status": "updated", "HelperPath": str(installed), "Verification": "passed"}
 
 
-def update(helper: Path, manifest: dict, report: dict, stage: Path) -> dict:
+def update(helper: Path, manifest: dict, report: dict, stage: Path, *, review: dict | None = None) -> dict:
     imported = manifest["imported_module"]
     blocked = [path for path in report["ChangedFiles"] if path != imported]
-    if blocked:
+    if review is not None:
+        paths = review.get("reviewed_paths") if isinstance(review, dict) else None
+        if (
+            not isinstance(paths, dict)
+            or review.get("baseline_commit") != report["Baseline"]
+            or review.get("upstream_commit") != report["Latest"]
+            or paths.keys() != set(blocked)
+            or not all(isinstance(reason, str) and reason.strip() for reason in paths.values())
+        ):
+            raise ReviewRequired("审核记录须对应当前基线和目标，并为每个关联文件填写核对结论。")
+        (stage / "review.json").write_text(json.dumps(review, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    elif blocked:
         raise ReviewRequired("注册入口、实例管理或许可文件有变化，请先对照候选完成适配：" + ", ".join(blocked))
     source = (stage / "upstream" / imported).read_bytes()
     license_text = (stage / "upstream/README.md").read_bytes()
@@ -226,7 +241,8 @@ def update(helper: Path, manifest: dict, report: dict, stage: Path) -> dict:
         crate, stage / "cargo-test.log",
     )
     run_logged(
-        ["cargo", "build", "--locked", "--release", "--bin", "codex-instance-helper", "--target-dir", str(target_dir)],
+        ["cargo", "build", "--locked", "--release", "--config", MSVC_CRT,
+         "--bin", "codex-instance-helper", "--target-dir", str(target_dir)],
         crate, stage / "cargo-build.log",
     )
     binary = target_dir / "release/codex-instance-helper.exe"

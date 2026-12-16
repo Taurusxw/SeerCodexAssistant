@@ -1,6 +1,5 @@
 import calendar
 from contextlib import closing
-import importlib.util
 import json
 from pathlib import Path
 import sqlite3
@@ -8,9 +7,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-spec = importlib.util.spec_from_file_location("error_statistics", Path(__file__).with_name("errors.py"))
-errors = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(errors)
+if __package__:
+    from . import errors
+else:
+    import errors
 
 
 class ErrorStatisticsTests(unittest.TestCase):
@@ -60,6 +60,39 @@ class ErrorStatisticsTests(unittest.TestCase):
         ):
             self.assertEqual(errors.classify(text), category, text)
 
+    def test_request_events_group_filter_and_preserve_original_http_status(self):
+        ident, other = "a" * 32, "b" * 32
+        def record(request, state, op, **fields):
+            return "request_event " + json.dumps({"id": request, "op": op, "state": state,
+                "attempt": 1, "elapsed_s": 32.1, "phase": "response_headers", **fields})
+        lines = [record(ident, "waiting", "image_generation"), record(other, "retrying", "response", attempt=7),
+                 "[42] POST status=502 image_outcome_unknown", record(ident, "unknown", "image_generation", status=502, upstream_id="img-example"),
+                 record(other, "completed", "response", attempt=7, elapsed_s=238)]
+        folder = self.relay(self.profile, lines)
+        ready = folder / "ready.json"
+        ready.write_text(json.dumps({**json.loads(ready.read_text()), "request_policy":"image-wait-request-events-v1"}))
+        for term in ("生图", ident, "img-example", "HTTP 502"):
+            result = errors.collect(self.profile, self.root, 3, now=self.now, query=term)
+            self.assertEqual(result["RequestCount"], 1)
+            row = result["Requests"][0]
+            self.assertEqual(row["Id"], ident)
+            self.assertIn("提交结果未确认", row["Summary"])
+            self.assertIn("等待响应头", row["Detail"])
+            self.assertIn("32.1 秒", row["Progress"])
+        result = errors.collect(self.profile, self.root, 3, now=self.now)
+        self.assertEqual(result["RequestCount"], 2)
+        self.assertEqual(self.counts(result)["连接与断流"], 1)
+        self.assertIn("7 次尝试  ·  3 分 58 秒", str(result["Requests"]))
+
+    def test_legacy_http_failure_is_searchable_and_eof_does_not_claim_success(self):
+        self.relay(self.profile, ["[7] POST /responses (12B)", "[7] attempt 2: ok, streaming",
+            "[7] stream_closed bytes_sent=12", "[8] POST status=502 bytes=0", "[9] GET status=403 bytes=0"])
+        result = errors.collect(self.profile, self.root, 3, now=self.now)
+        self.assertEqual(result["RequestCount"], 3)
+        self.assertIn("已结束，终态未记录", str(result["Requests"]))
+        self.assertEqual(self.counts(result)["连接与断流"], 1)
+        self.assertEqual(self.counts(result)["登录与权限"], 1)
+
     def test_native_time_level_and_source_isolation_read_only(self):
         self.native([
             (self.now - 10, "ERROR", "codex_core::client", "Selected model is at capacity SECRET"),
@@ -92,6 +125,17 @@ class ErrorStatisticsTests(unittest.TestCase):
         self.assertEqual(self.counts(result)["容量繁忙"], 1)
         self.assertEqual(self.counts(result)["登录与权限"], 1)
         self.assertEqual(self.counts(result)["连接与断流"], 1)
+
+    def test_request_snapshot_keeps_searchable_rows_beyond_display_limit(self):
+        self.native([(self.now - 10, "ERROR", "fixture", "ConnectionResetError")] * 25001)
+        self.relay(self.profile, [f"[{port}] POST /responses (12B)" for port in range(81)] +
+                   ["[81] POST status=502 bytes=0"])
+        with patch.object(errors, "classify", wraps=errors.classify) as classify:
+            result = errors.collect(self.profile, self.root, 3, now=self.now, request_snapshot=True)
+        self.assertEqual(classify.call_count, 25002)
+        self.assertEqual(result["Total"], 25002)
+        self.assertEqual(len(result["Requests"]), 82)
+        self.assertIn("HTTP 502", result["Requests"][-1]["SearchText"])
 
     def test_legacy_owner_and_unknown_sessions_are_not_guessed(self):
         self.relay(self.profile, ["[10] retry_wait attempt=1 kind=capacity delay_s=2"], metadata=False, offset=8 * 3600)
@@ -168,11 +212,15 @@ http.client.IncompleteRead: SECRET partial bytes
         folder = bridge / "codex1" / "managed"
         folder.mkdir(parents=True)
         failed = dict(at=self.now - 10, phase="tunnel_reconnecting", tunnel_attempt=1, retry_at=100, tunnel_last_failure="network")
-        rows = [failed, failed, dict(failed, phase="tunnel_ready"), dict(failed, tunnel_attempt=2, retry_at=101)]
+        current = dict(at=self.now - 5, phase="tunnel_reconnecting", tunnel_attempt=1,
+                       tunnel_retry_at=102, tunnel_last_failure="network")
+        rows = [None, [], "invalid", dict(failed, at=10**500), dict(failed, tunnel_last_failure=[]),
+                dict(failed, tunnel_attempt=[]), failed, failed, dict(failed, phase="tunnel_ready"),
+                dict(failed, tunnel_attempt=2, retry_at=101), current, current, dict(current, tunnel_retry_at=103)]
         (folder / "tunnel-recovery.jsonl").write_text("\n".join(json.dumps(x) for x in rows))
         with patch.object(errors.Path, "home", return_value=self.root):
             self.assertEqual(errors.collect(self.profile, self.root, 3, now=self.now, bridge_root=bridge)["Total"], 0)
-            self.assertEqual(self.counts(errors.collect(self.other, self.root, 3, now=self.now, bridge_root=bridge))["代理与隧道"], 2)
+            self.assertEqual(self.counts(errors.collect(self.other, self.root, 3, now=self.now, bridge_root=bridge))["代理与隧道"], 4)
 
     def test_assistant_operations_are_persistent_and_instance_scoped(self):
         folder = self.profile / "assistant-instance"

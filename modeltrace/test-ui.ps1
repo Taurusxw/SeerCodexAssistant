@@ -53,12 +53,15 @@ try{
     Initialize-LauncherModelTrace -Window $window
     Assert-Trace (-not $script:modelTraceTimer.IsEnabled) 'Model trace started polling without a worker.'
     $state=Get-ModelTraceUiState
-    Apply-ModelTraceMessage $state ([pscustomobject]@{type='context';profile=$state.ProfileDir;model='gpt-6-astra';reasoning='medium';ready=$true;message='';bank_count=18;bank_date='2026-10-09';last_result=$null})
+    Apply-ModelTraceMessage $state ([pscustomobject]@{type='context';profile=$state.ProfileDir;model='gpt-6-astra';models=@('gpt-6-astra','gpt-6.2-astra');reasoning='medium';ready=$true;message='';bank_count=22;bank_date='2026-11-25';last_result=$null})
     $window.FindName('WorkspaceTabs').SelectedValue='model'
     Show-ModelTraceUiState
+    $window.FindName('ModelTracePicker').SelectedItem='gpt-6.2-astra'
+    Assert-Trace ($state.Model -eq 'gpt-6.2-astra') 'Selected model did not reach the current instance.'
     Save-TraceRender 'modeltrace-ready' 984 661
     Save-TraceRender 'modeltrace-minimum' 504 520
     Assert-Trace ($window.FindName('ModelTraceStartButton').IsEnabled -and $window.FindName('ModelTraceDetailText').Visibility -eq 'Collapsed') 'Ready state is disabled or repeats its configuration.'
+    Assert-Trace ($window.FindName('ModelTraceConfigText').Text -match '22 个候选 · 2026-11-25') 'Current bank metadata is missing.'
     Assert-Trace ([Windows.Automation.AutomationProperties]::GetName($window.FindName('ModelTraceStartButton')) -match 'Codex') 'Start action lacks an instance-specific accessible name.'
 
     $fixtureRoot=Join-Path $OutputDir 'fixture'
@@ -108,6 +111,8 @@ print(json.dumps({'type':'cancelled','profile':profile,'message':'检测已取�
     Apply-ModelTraceMessage $first ([pscustomobject]@{type='result';profile=$first.ProfileDir;result=$result})
     Show-ModelTraceUiState
     Assert-Trace ($window.FindName('ModelTraceResults').Items.Count -eq 18 -and $window.FindName('ModelTraceResultMeta').Text -match '1/1') 'Single-sample result was not rendered.'
+    Assert-Trace ($window.FindName('ModelTraceComparisonText').Text -match '服务端回报  未记录') 'Historical report fabricated a server model.'
+    Assert-Trace ($window.FindName('ModelTraceRankSummary').Text -match '相对匹配程度') 'Historical probabilities were relabeled as absolute.'
     Save-TraceRender 'modeltrace-result' 984 661
     Save-TraceRender 'modeltrace-result-minimum' 504 520
     $window.FindName('ModelTraceResultPanel').BringIntoView()
@@ -116,13 +121,64 @@ print(json.dumps({'type':'cancelled','profile':profile,'message':'检测已取�
     $metaPoint=$meta.TranslatePoint((New-Object Windows.Point(0,0)),$viewport)
     Assert-Trace ($metaPoint.Y -ge 0 -and $metaPoint.Y+$meta.ActualHeight -le $viewport.ViewportHeight+1) 'The narrow result view hides its sampling configuration or sample count.'
 
-    $result.expected_in_bank=$false;$result.expected_model='new-model-outside-reference-bank'
+    $result.expected_model='gpt-6.2-astra'
+    $result | Add-Member NoteProperty fingerprint_status 'inconclusive'
+    $result | Add-Member NoteProperty unknown_probability 0.97
+    $result.prediction=$null;$result.probability=$null
+    $result.results=@(1..22|ForEach-Object{[pscustomobject]@{display_name="model-$_";probability=$(if($_ -eq 1){0.02}else{0.01/21})}})
     Show-ModelTraceUiState
-    Assert-Trace ($window.FindName('ModelTraceComparisonText').Text -match '未收录') 'Unlisted model was presented as a substitution.'
+    Assert-Trace ($window.FindName('ModelTraceWinnerText').Text -eq '指纹证据不足，无法归因' -and $window.FindName('ModelTraceRanks').Visibility -eq 'Visible' -and $window.FindName('ModelTraceResults').Items.Count -eq 22) 'V6 abstention was presented as a model match or hid its candidate scores.'
+    Assert-Trace ($window.FindName('ModelTraceRankSummary').Text -match '未知来源概率\s+97[.,]000%') 'Unknown-source probability was not shown.'
+    Save-TraceRender 'modeltrace-inconclusive' 984 661
+
+    $result.fingerprint_status='out_of_bank'
+    $result | Add-Member NoteProperty reported_model 'server-fixture'
+    Show-ModelTraceUiState
+    Assert-Trace ($window.FindName('ModelTraceWinnerText').Text -eq '指纹库未收录，无法鉴别' -and $window.FindName('ModelTraceRanks').Visibility -eq 'Collapsed') 'Unlisted model was presented as a match.'
+    Assert-Trace ($window.FindName('ModelTraceComparisonText').Text -match '服务端回报  server-fixture') 'Server response was confused with the selected model.'
+    Save-TraceRender 'modeltrace-unlisted' 984 661
     Apply-ModelTraceMessage $first ([pscustomobject]@{type='error';profile=$first.ProfileDir;message='本次采样超时，请稍后重试。'})
     Show-ModelTraceUiState
     $window.FindName('ModelTraceStatusText').BringIntoView()
     Assert-Trace ($window.FindName('ModelTraceResultPanel').Visibility -eq 'Visible') 'A failed retry erased the previous result.'
     Save-TraceRender 'modeltrace-error' 504 520
+
+    $pair=[pscustomobject]@{
+        method='comparison';expected_model='gpt-6.3-astra';requested_model='gpt-6.3-astra'
+        verdict='pass';expected_answer=555;completed_at='2026-12-14T02:05:00Z'
+        checks=@(
+            [pscustomobject]@{effort='persistent';status='correct';answer=555;mode_confirmed=$true;rerouted_model=$null}
+            [pscustomobject]@{effort='max';status='correct';answer=555;mode_confirmed=$true;rerouted_model=$null}
+        )
+    }
+    $first.Model=''
+    $context=[pscustomobject]@{type='context';profile=$first.ProfileDir;model='gpt-6.3-astra'
+        models=@('gpt-6.3-astra','gpt-6.2-sol');comparison_models=@('gpt-6.3-astra');ready=$true
+        reasoning='medium';bank_count=22;bank_date='2026-11-25';bank_models=@('gpt-6.2-sol');last_result=$result;last_comparison=$pair}
+    Apply-ModelTraceMessage $first $context
+    Show-ModelTraceUiState
+    $method=$window.FindName('ModelTraceMethod')
+    Assert-Trace ($method.SelectedValue -eq 'comparison' -and $window.FindName('ModelTraceRanks').Visibility -eq 'Collapsed') 'Capable models should default to the comparison.'
+    Assert-Trace ($window.FindName('ModelTracePersistentText').Text -match '555，正确' -and $window.FindName('ModelTraceMaxText').Text -match '555，正确') 'Comparison answers not shown.'
+    $window.FindName('ModelTraceScroll').ScrollToTop()
+    Save-TraceRender 'modeltrace-comparison' 984 661
+    Save-TraceRender 'modeltrace-comparison-minimum' 504 520
+    $method.SelectedValue='fingerprint'
+    Assert-Trace ($first.Method -eq 'fingerprint' -and $window.FindName('ModelTraceWinnerText').Text -eq '指纹库未收录，无法鉴别') 'Original history is not available.'
+    Assert-Trace ($window.FindName('ModelTraceConfigText').Text -match '未收录.*额度') 'No warning before sampling an unlisted model.'
+    Apply-ModelTraceMessage $first $context
+    Show-ModelTraceUiState
+    Assert-Trace ($first.Method -eq 'fingerprint') 'Refresh changed the selected method.'
+    $window.FindName('ModelTracePicker').SelectedItem='gpt-6.2-sol'
+    Assert-Trace (-not $window.FindName('ModelTraceCompareOption').IsEnabled) 'Unsupported model can start comparison.'
+    $window.FindName('ModelTracePicker').SelectedItem='gpt-6.3-astra'
+    Assert-Trace ($method.SelectedValue -eq 'comparison') 'The active model did not update the available methods.'
+    $pair.verdict='attention'
+    $pair.checks[0].status='disabled_rejected'
+    $pair.checks[1].rerouted_model='test-model'
+    Apply-ModelTraceMessage $first ([pscustomobject]@{type='result';profile=$first.ProfileDir;result=$pair})
+    Show-ModelTraceUiState
+    Assert-Trace ($first.Kind -ne 'Success' -and $window.FindName('ModelTracePersistentText').Text -match 'disabled' -and $window.FindName('ModelTraceMaxText').Text -match '改派至 test-model') 'A rejection or reroute was hidden.'
+    Save-TraceRender 'modeltrace-comparison-warning' 984 661
     [pscustomobject]@{Status='passed';Checks=$script:checks;Output=$OutputDir}
 }finally{$window.Close()}

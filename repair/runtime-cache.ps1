@@ -69,7 +69,25 @@ function Repair-CodexDesktopRuntimeCache {
         }
     }
     if($RuntimeKind -eq 'Node'){
-        Write-CodexNodeCacheInventory -Directory $DestinationRoot -Key $manifest.Hash -TreeHash $nodeTree.Hash
+        $verified=Read-CodexNodeCacheTree -Root $destination -ExpectedFiles $nodeTree.Files
+        if(-not $verified){
+            $expected=@{}
+            foreach($file in $nodeTree.Files){$expected[$file.Name]=$file}
+            $actual=Read-CodexNodeCacheTree -Root $destination
+            foreach($file in $actual.Files){
+                if($expected.ContainsKey($file.Name)){continue}
+                Assert-Codex1RepairPath $file.Source
+                $backup=Join-Path $script:RepairRunRoot ([Guid]::NewGuid().ToString('N')+'-'+[IO.Path]::GetFileName($file.Source))
+                Assert-Codex1RepairPath $backup
+                if(-not (Test-CodexDesktopRuntimeFile -Path $file.Source -Descriptor $file)){throw 'Node 备用文件在备份前发生变化。'}
+                [IO.File]::Move($file.Source,$backup)
+                [void]$script:RepairBackups.Add([pscustomobject]@{Original=$file.Source;Backup=$backup})
+                $repaired++
+            }
+            $verified=Read-CodexNodeCacheTree -Root $destination -ExpectedFiles $nodeTree.Files
+        }
+        if(-not $verified -or $verified.Hash -cne $nodeTree.Hash){throw 'Node 备用目录未通过完整校验。'}
+        Write-CodexNodeCacheInventory -Directory $DestinationRoot -Key $manifest.Hash -TreeHash $verified.Hash
     }
     if($RuntimeKind -eq 'Cli'){
         if($IncludeRipgrep){
@@ -190,7 +208,12 @@ function Clear-CodexPrivateRuntimeCache {
         }catch{$deferred++}
     })
     if($verified.Count){
-        if((Get-Codex1LifecycleStatus -ProfileDir $ProfileDir).Running -or
+        $state=Get-Codex1RepairLifecycleStatus -ProfileDir $ProfileDir
+        if($state.WriteBlocked){
+            Add-RepairResult '官方备用缓存' skipped $state.WriteBlockedReason
+            return
+        }
+        if($state.Running -or
             ($Package.PackageFullName -and (Get-CodexDesktopPackage).PackageFullName -cne $Package.PackageFullName)){
             Add-RepairResult '官方备用缓存' skipped '检测到实例启动或 Codex 安装包切换，已保留备用缓存。'
             return

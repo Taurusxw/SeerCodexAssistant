@@ -20,7 +20,7 @@ function Set-ChatBridgeView {
     $window.FindName('ChatBridgeStatus').Text=$title
     $window.FindName('ChatBridgeDetail').Text=$detail
     $window.FindName('ChatBridgeStatus').Foreground=$window.FindResource($(if($errorText -and -not $recovering){'ErrorBrush'}elseif($connected -and $verified){'SuccessBrush'}elseif($State.running -or $recovering){'AccentBrush'}else{'MutedBrush'}))
-    $window.FindName('ChatLocalState').Text=if($unreadable){'本地服务：状态未确认'}elseif($local){'本地服务：运行中，项目验证已通过'}elseif($State.running){'本地服务：准备中'}elseif($State.resume_on_launch){'本地服务：未运行，打开助手时尝试自动恢复'}else{'本地服务：未运行'}
+    $window.FindName('ChatLocalState').Text=if($unreadable){'本地服务：状态未确认'}elseif($local){'本地服务：运行中，项目验证已通过'}elseif($State.running){'本地服务：准备中'}else{'本地服务：未运行'}
     $window.FindName('ChatTunnelState').Text=if($unreadable -and $State.tunnel_configured){'官方隧道：凭据已保存，状态未确认'}elseif($connected -and $verified){'官方隧道：已连接，ChatGPT 本地文件调用已验证'}elseif($connected){'官方隧道：已连接，ChatGPT 端尚待测试'}elseif($State.tunnel_configured){'官方隧道：凭据已保存，尚未连通'}else{'官方隧道：尚未配置'}
     $window.FindName('ChatSecretHint').Text=if($State.tunnel_configured){'运行密钥已在本机加密保存；更新密钥时重新输入。'}else{'运行密钥由 Windows 加密保存在本机。'}
     $tunnelInput=$window.FindName('ChatTunnelId')
@@ -36,7 +36,7 @@ function Update-ChatBridgeControls {
     $window=$script:chatBridgeWindow
     $busy=$null -ne $script:chatBridgeJob
     $window.FindName('ChatStartButton').IsEnabled=-not $busy -and -not $script:chatBridgeState.running
-    $window.FindName('ChatStopButton').IsEnabled=-not $busy -and ($script:chatBridgeState.running -or $script:chatBridgeState.resume_on_launch)
+    $window.FindName('ChatStopButton').IsEnabled=-not $busy -and $script:chatBridgeState.running
     $window.FindName('ChatCheckButton').IsEnabled=-not $busy
     $window.FindName('ChatConnectButton').IsEnabled=-not $busy
     $saving=$busy -and $script:chatBridgeAction -eq 'connect'
@@ -46,11 +46,11 @@ function Update-ChatBridgeControls {
 }
 
 function Invoke-ChatBridgeUiAction {
-    param([ValidateSet('start','restore','stop','verify','connect')][string]$Action,[string]$InputJson='')
+    param([ValidateSet('start','stop','verify','connect')][string]$Action,[string]$InputJson='')
     if($script:chatBridgeJob){return}
     $script:chatBridgeUiError=''
     $script:chatBridgeAction=$Action
-    $script:chatBridgeWindow.FindName('ChatBridgeStatus').Text=switch($Action){start{'正在启动本地服务…'};restore{'正在恢复 Chat 接入服务…'};stop{'正在停止 Chat 接入服务…'};verify{'正在检查本地工具和隧道状态…'};connect{'正在保存隧道并连接…'}}
+    $script:chatBridgeWindow.FindName('ChatBridgeStatus').Text=switch($Action){start{'正在启动本地服务…'};stop{'正在停止 Chat 接入服务…'};verify{'正在检查本地工具和隧道状态…'};connect{'正在保存隧道并连接…'}}
     $script:chatBridgeWindow.FindName('ChatBridgeStatus').Foreground=$script:chatBridgeWindow.FindResource('AccentBrush')
     $script:chatBridgeWindow.FindName('ChatBridgeDetail').Text=''
     try {
@@ -161,6 +161,5 @@ function Initialize-LauncherChatBridge {
     })
     $Window.Add_Closed({$script:chatBridgeTimer.Stop()})
     Set-ChatBridgeView (Read-ChatBridgeState -StateDirectory $StateDirectory)
-    Invoke-ChatBridgeUiAction restore
     Update-ChatBridgePolling
 }

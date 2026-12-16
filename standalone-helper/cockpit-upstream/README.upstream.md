@@ -1,18 +1,26 @@
 # Cockpit Tools
 
-[English](README.en.md) · [Portuguese (BR)](README.pt-br.md) · 简体中文
+[English](README.en.md) · [Portuguese (BR)](README.pt-br.md) · [한국어](README.ko.md) · 简体中文
 
 [![GitHub stars](https://img.shields.io/github/stars/jlcodes99/cockpit-tools?style=flat&color=gold)](https://github.com/jlcodes99/cockpit-tools)
 [![GitHub downloads](https://img.shields.io/github/downloads/jlcodes99/cockpit-tools/total?style=flat&color=blue)](https://github.com/jlcodes99/cockpit-tools/releases)
 [![GitHub release](https://img.shields.io/github/v/release/jlcodes99/cockpit-tools?style=flat)](https://github.com/jlcodes99/cockpit-tools/releases)
 [![GitHub issues](https://img.shields.io/github/issues/jlcodes99/cockpit-tools)](https://github.com/jlcodes99/cockpit-tools/issues)
 
-一款**通用的 AI IDE 账号管理工具**，目前支持 **Antigravity IDE**、**Codex**、**GitHub Copilot**、**Windsurf**、**Kiro**、**Cursor**、**Grok CLI**、**CodeBuddy**、**CodeBuddy CN**、**Qoder**、**Trae**、**TRAE SOLO**、**Trae CN**、**TRAE SOLO CN**、**Zed** 和 **ZCode**，并支持多账号多实例并行运行。
+一款**通用的 AI IDE 账号管理工具**，目前支持 **Antigravity IDE**、**Codex**、**GitHub Copilot**、**Windsurf**、**Kiro**、**Cursor**、**Grok CLI**、**CodeBuddy**、**CodeBuddy CN**、**Qoder**、**Qoder CN**、**Trae**、**TraeWork**、**Trae CN**、**TraeWork CN**、**Zed**、**ZCode**、**T3 Code**、**Orca** 和 **WorkBuddy AI**，并支持多账号多实例并行运行。
 
 
 > 本工具旨在帮助用户高效管理多个 AI IDE 账号，支持一键切换、配额监控、自动唤醒与应用多开并行运行，助您充分利用不同账号的资源。
 
-**功能**：一键切号 · 多账号管理 · 应用多开 · 配额监控 · 唤醒任务 · 插件联动 · GitHub Copilot 管理 · Windsurf 管理 · Kiro 管理 · Cursor 管理 · Grok CLI 管理 · CodeBuddy 管理 · CodeBuddy CN 管理 · Qoder 管理 · Trae 套件管理 · Zed 管理 · ZCode 管理
+**功能**：一键切号 · 多账号管理 · 应用多开 · 配额监控 · 唤醒任务 · 插件联动 · GitHub Copilot 管理 · Windsurf 管理 · Kiro 管理 · Cursor 管理 · Grok CLI 管理 · CodeBuddy 管理 · CodeBuddy CN 管理 · Qoder / Qoder CN 管理 · Trae 套件管理 · Zed 管理 · ZCode 管理
+
+**WorkBuddy AI 国际版**（macOS、Windows）：支持浏览器授权、本机或 JSON 导入、积分余额和桌面客户端切号。
+
+**Gemini 桌面版**（仅 macOS）支持账号授权、额度和 AI 点数查询、切号和启动，以及账号备注的 JSON 导入和导出。
+
+**T3 Code**：在统一列表中管理已接入的提供方账号，添加、移除或设置默认账号，并查看真实订阅与剩余额度。启动 T3 Code 后，可在聊天输入框查看当前账号的额度。
+
+**Orca**：支持默认实例 9 个受支持平台的账号关联（含本地 Codex API 服务）、工作区与运行参数管理、账号代理同步、本机 Orca Codex / Claude Code 配置导入，以及本地 Token 用量统计和仪表盘 / 托盘配额展示。
 
 **语言**：支持 18 种语言
 
@@ -27,12 +35,12 @@
 <table>
   <tr>
     <td width="120" align="center">
-      <a href="https://apikey.fun/register?aff=COCKPIT">
+      <a href="https://apikey.fan/register?aff=COCKPIT">
         <img src="src/assets/icons/apikey-fun.png" alt="APIKEY.FUN" width="72" />
       </a>
     </td>
     <td>
-      <a href="https://apikey.fun/register?aff=COCKPIT"><strong>APIKEY.FUN</strong></a> 是一家专业的企业级 AI 中转站，致力于为企业和个人开发者提供稳定、高效、低成本的 AI 模型 API 接入服务。平台支持 Claude、OpenAI、Gemini 等主流热门模型，价格低至官方原价的 7%。通过本项目 <a href="https://apikey.fun/register?aff=COCKPIT"><strong>专属链接</strong></a> 注册，还可享受最高 <strong>充值永久 95 折</strong> 专属优惠。
+      <a href="https://apikey.fan/register?aff=COCKPIT"><strong>APIKEY.FUN</strong></a> 是一家专业的企业级 AI 中转站，致力于为企业和个人开发者提供稳定、高效、低成本的 AI 模型 API 接入服务。平台支持 Claude、OpenAI、Gemini 等主流热门模型，价格低至官方原价的 7%。通过本项目 <a href="https://apikey.fan/register?aff=COCKPIT"><strong>专属链接</strong></a> 注册，还可享受最高 <strong>充值永久 95 折</strong> 专属优惠。
     </td>
   </tr>
   <tr>
@@ -55,16 +63,20 @@
 
 全新的可视化仪表盘，为您提供一站式的状态概览：
 
-- **十六平台支持**：同时展示 Antigravity IDE、Codex、GitHub Copilot、Windsurf、Kiro、Cursor、Grok CLI、CodeBuddy、CodeBuddy CN、Qoder、Trae、TRAE SOLO、Trae CN、TRAE SOLO CN、Zed 与 ZCode 的账号状态
+- **十六平台支持**：同时展示 Antigravity IDE、Codex、GitHub Copilot、Windsurf、Kiro、Cursor、Grok CLI、CodeBuddy、CodeBuddy CN、Qoder、Trae、TraeWork、Trae CN、TraeWork CN、Zed 与 ZCode 的账号状态
 - **配额监控**：实时查看各模型剩余配额、重置时间
 - **快捷操作**：一键刷新、一键唤醒
 - **可视化进度**：直观的进度条展示配额消耗情况
 
 > ![Dashboard Overview](docs/images/dashboard_overview.png)
 
-### 2. Antigravity IDE 账号管理
+> 界面截图更新于 2026-11-02，使用 Cockpit Tools v1.3.78 实机拍摄；账号信息已隐藏。
 
-- **一键切号**：一键切换当前使用的账号，无需手动登录登出
+### 2. Antigravity 账号管理
+
+- **统一账号入口**：从账号页打开启动弹框，选择 Antigravity、Antigravity IDE 或官方 CLI（`agy`）。可以仅切号，也可以切号后启动。CLI 支持指定工作目录。
+- **共享登录**：IDE 2.6 起，默认 IDE、采用系统凭据的 App 和使用 Google 登录的 `agy` 可以共用登录凭据。旧版 IDE 使用独立的本地登录状态。
+- **CLI 独立登录**：选择账号 → Antigravity CLI → 勾选「为 CLI 使用独立登录」→「独立启动」。可在桌面端保持账号 A，同时用账号 B、C 分别运行官方 `agy`（1.5.22 起）。每个账号使用单独的主目录、配置、历史和本地登录文件，工作目录仍可自选。移入回收站时会尝试清除该账号的独立登录文件，保留历史。已运行的进程不会被强制退出。未勾选时沿用共享登录。
 - **多种导入**：支持 OAuth 授权、Refresh Token、插件同步
 - **唤醒任务**：定时唤醒 AI 模型，提前触发配额重置周期
 
@@ -73,11 +85,13 @@
 > *(唤醒任务)*
 > ![Wakeup Tasks](docs/images/wakeup_detail.png)
 
-#### 2.1 Antigravity IDE 应用多开
+#### 2.1 Antigravity 应用多开
 
-支持同一平台多账号多实例并行运行。比如同时打开两个 Antigravity IDE，分别绑定不同账号，分别处理不同项目，互不影响。
+在同一个多开页面内可以分别管理 App 和 IDE 实例。点击实例的启动按钮，可选择对应客户端的桌面实例，也可在终端中启动 CLI。
 
-- **独立账号**：每个实例绑定不同账号并独立运行
+使用独立 SQLite 登录状态的旧版 IDE 支持多账号多实例并行运行。IDE 2.6 起采用共享登录，独立实例目录仅隔离项目和本地设置。
+
+- **独立账号**：使用独立登录的旧版 IDE 可以为各实例绑定不同账号
 - **并行项目**：多实例同时处理不同任务/项目
 - **参数隔离**：支持自定义实例目录与启动参数
 
@@ -88,11 +102,13 @@
 - **专属支持**：专为 Codex 优化的账号管理体验
 - **配额展示**：清晰展示 Hourly 和 Weekly 配额状态
 - **计划识别**：自动识别账号 Plan 类型 (Basic, Plus, Team 等)
-- **ChatGPT 官方授权**：在“API 服务 → 管理成员（添加账号）”中主动选择官方通道，可在独立弹框中为已有 Codex 账号绑定 OpenAI Sign in with ChatGPT 授权。打开后自动准备并显示授权链接和手动回调输入，可复制链接、使用无痕窗口或手动提交回调；授权窗口可以取消；未加入服务的账号仅保存授权，不会自动加入。卡片和添加账号列表以紧凑的「官」标识显示官方授权绑定状态；有效绑定始终高亮，不受是否加入 API 服务影响，服务成员状态单独显示。API 服务选择“官方优先”后，优先使用已绑定的官方授权；遇到可安全重试的授权拒绝、通道或连接异常时，先尝试同账号原有的本地 OAuth 通道，再沿用当前 Key 范围内的账号池规则。“仅本地”保留明确选择；回退不解除授权，仍执行账号、模型、额度、并发与代理限制。已输出内容或执行状态不明的请求不重放。资格拒绝会暂停官方通道，检查或重新授权后可恢复；临时错误按退避时间重新尝试官方。官方通道按默认速度发送，不传递 Fast/超快等速度覆盖；此适配不视为授权拒绝，也不触发回退或暂停模型。若随后因真实异常回退本地，则保留原始速度选择，由本地上游决定是否支持。请求记录显示原始速度、官方默认速度适配、源账号、实际拒绝、预检或暂停跳过、本地尝试、上游请求 ID 与最终结果；上游回报的档位单独保留，不据此推断实际加速。鹈鹕测智和手动、定时唤醒优先使用原账号绑定的官方第三方授权，未绑定时沿用原通道，不依赖 API 服务是否启动或加入集合。测智与唤醒在已绑定但失效时仍提示处理授权，不静默改用原凭据，不换号或重复生成。服务成员始终使用原账号，成员弹框在账号名和优先级之间用下拉选择“官方优先 / 仅本地”，其余字段位置不变；未授权时选择官方会打开授权弹框，成功后更新草稿，取消保持原方式。勾选和保存集合均不弹引导，保存时统一提交成员与接入方式，关闭弹框仍保留已完成的账号授权。本版本取消启动、页面进入和普通账号添加时的官方授权自动提示及新功能提醒；没有官方授权时默认使用本地网关，已有明确接入方式仍保留。后续可在“API 服务 → 管理成员（添加账号）”中选择接入方式或进入授权管理，统计区和总览工具栏不再单独放入口。名称、套餐、额度和分组始终沿用原账号资料。不改变原 Codex 客户端登录、切号或实例绑定；两套凭据独立加密保存并自动刷新。首次授权完成后直接保存并绑定；授权及加入流程无需选择模型、唤醒或发送测试推理。移除 API 服务成员会保留授权和上次接入方式，重新加入时直接复用，必要时自动续期。授权作为原账号的附加能力，列表只保留“授权/管理授权”，管理操作打开独立弹框；管理与重新授权不会自动加入服务。切换接入方式保留服务成员及 Key 范围和优先级；解除官方授权时明确选择改用本地网关或暂停，成员继续保留。暂停仅影响当前 API 服务，两种引擎均阻止该成员处理新请求，不改客户端登录；只有显式移出服务才移除成员。检查授权不会生成回复；官网撤销后会在检查、请求或续期时识别，不提供实时撤销通知。官方通道生图固定禁止。Rust 原生引擎通过官方公共 Responses HTTP/SSE 调用，支持本地 function/custom 工具、客户端工具发现和结果回传；工具由客户端执行，网关不代为执行本地操作。客户端 WebSocket 由本地网关转为 HTTP/SSE，连续对话仅使用经过调用者与账号归属校验的本地历史，未知 `previous_response_id` 仍需补齐完整 `input`。套餐通道不提供 compact、音频或官方未开放的托管工具。未知订阅不显示 Free；本地请求与 Token 统计仅代表本服务用量，剩余套餐额度和授权在 ChatGPT 设置中查看与管理。
+- **原生下一步预测（Tab）**：可在 Codex 增强设置中为本地 API 接入开启，默认关闭；使用当前对话的供应商和模型，额外消耗 API 额度。保存后通过 Cockpit 重启目标 Codex 实例生效，详见[功能说明](docs/codex-native-predictions.md)。
+- **ChatGPT 官方授权**：在“API 服务 → 管理成员（添加账号）”中主动选择官方通道，可在独立弹框中为已有 Codex 账号绑定 OpenAI Sign in with ChatGPT 授权。打开后自动准备并显示授权链接和手动回调输入，可复制链接、使用无痕窗口或手动提交回调；授权窗口可以取消；未加入服务的账号仅保存授权，不会自动加入。卡片和添加账号列表以紧凑的「官」标识显示官方授权绑定状态；有效绑定始终高亮，不受是否加入 API 服务影响，服务成员状态单独显示。API 服务选择“官方优先”后，优先使用已绑定的官方授权；遇到可安全重试的授权拒绝、通道或连接异常时，先尝试同账号原有的本地 OAuth 通道，再沿用当前 Key 范围内的账号池规则。“仅本地”保留明确选择；回退不解除授权，仍执行账号、模型、额度、并发与代理限制。已输出内容或执行状态不明的请求不重放。资格拒绝会暂停官方通道，检查或重新授权后可恢复；临时错误按退避时间重新尝试官方。官方通道按默认速度发送，不传递 Fast/超快等速度覆盖；此适配不视为授权拒绝，也不触发回退或暂停模型。若随后因真实异常回退本地，则保留原始速度选择，由本地上游决定是否支持。请求记录显示原始速度、官方默认速度适配、源账号、实际拒绝、预检或暂停跳过、本地尝试、上游请求 ID 与最终结果；上游回报的档位单独保留，不据此推断实际加速。鹈鹕测智和手动、定时唤醒优先使用原账号绑定的官方第三方授权，未绑定时沿用原通道，不依赖 API 服务是否启动或加入集合。测智与唤醒在已绑定但失效时仍提示处理授权，不静默改用原凭据，不换号或重复生成。服务成员始终使用原账号，成员弹框在账号名和优先级之间用下拉选择“官方优先 / 仅本地”，其余字段位置不变；未授权时选择官方会打开授权弹框，成功后更新草稿，取消保持原方式。勾选和保存集合均不弹引导，保存时统一提交成员与接入方式，关闭弹框仍保留已完成的账号授权。本版本取消启动、页面进入和普通账号添加时的官方授权自动提示及新功能提醒；没有官方授权时默认使用本地网关，已有明确接入方式仍保留。后续可在“API 服务 → 管理成员（添加账号）”中选择接入方式或进入授权管理，统计区和总览工具栏不再单独放入口。名称、套餐、额度和分组始终沿用原账号资料。不改变原 Codex 客户端登录、切号或实例绑定；两套凭据独立加密保存并自动刷新。首次授权完成后直接保存并绑定；授权及加入流程无需选择模型、唤醒或发送测试推理。移除 API 服务成员会保留授权和上次接入方式，重新加入时直接复用，必要时自动续期。授权作为原账号的附加能力，列表只保留“授权/管理授权”，管理操作打开独立弹框；管理与重新授权不会自动加入服务。切换接入方式保留服务成员及 Key 范围和优先级；解除官方授权时明确选择改用本地网关或暂停，成员继续保留。暂停仅影响当前 API 服务，Rust 引擎会阻止该成员处理新请求，不改客户端登录；只有显式移出服务才移除成员。检查授权不会生成回复；官网撤销后会在检查、请求或续期时识别，不提供实时撤销通知。官方通道生图固定禁止。Rust 原生引擎通过官方公共 Responses HTTP/SSE 调用，支持本地 function/custom 工具、客户端工具发现和结果回传；工具由客户端执行，网关不代为执行本地操作。客户端 WebSocket 由本地网关转为 HTTP/SSE，连续对话仅使用经过调用者与账号归属校验的本地历史，未知 `previous_response_id` 仍需补齐完整 `input`。套餐通道不提供 compact、音频或官方未开放的托管工具。未知订阅不显示 Free；本地请求与 Token 统计仅代表本服务用量，剩余套餐额度和授权在 ChatGPT 设置中查看与管理。
 - **自动能力兜底**：当前账号不支持请求能力时，API 服务自动在当前 Key 已授权的账号池中寻找兼容账号，无需单独开启或填写备用名单。候选继续受模型映射、配额及并发限制；未知能力先由当前上游处理，不发起付费探测。换号会发送必要的对话内容并消耗目标账号额度，请求详情保留相关证据。仅对明确执行前拒绝、历史完整且可安全迁移的请求换号；不重放已输出或执行状态不明的请求，不丢弃私有文件、向量库、容器引用或不兼容密文。Files、向量库和容器管理接口不属于此功能。
-- **API 服务**：新安装及首次升级默认使用「Rust 原生」，之后保留用户的选择，可在 API 服务页面或快捷面板切回内置 Go CLIProxyAPI sidecar。Rust 在宿主内实现 Responses 的 HTTP/SSE/WebSocket 与 compact，以及 Chat Completions、Claude、Gemini、Ollama 兼容接口，两引擎共用账号池、代理和配置。Go 继续负责协议转换、自动重试和上游传输，由 Go 管理的本地无界面辅助进程复用 Rust 会话内核，持久实例网关不依赖主窗口存活。对于 Codex 账号请求，Go 与 Rust 在同一网关范围内共享 Session、Thread、子 Agent 和上游状态的账号归属及历史；不同 profile 的实例网关保持隔离。切换引擎保留 Base URL 和 API Key，但会重启服务并可能中断活动请求。
-- **请求身份对照**：Go 与 Rust 的请求记录「详情」可对照客户端原始 `Session-Id`、`Thread-Id`，以及每次上游尝试使用的请求头、账号和传输方式。关闭或清除正文快照仍保留这些本地诊断信息；客户端未提供与历史未采集分别显示，不按当前配置补填旧记录。这些头值不代表上游已接收请求。
-- **自动续接上下文**：Go 的 Codex 账号请求与 Rust 默认自动尝试续接历史对话，支持切换引擎和账号，缺少本地归属记录不再单独阻断请求。调用方、账号池权限及 profile 隔离继续生效。完整 Responses 历史原样保留，包括 reasoning、compaction、工具与子 Agent 密文及 `item.id`／`call_id`；不解密、不丢弃，也不以摘要替代。完整自包含 `input` 可在授权目标账号建立新的上游 Session／Thread，保留客户端 Thread；增量请求继续使用有效上游状态、完整检查点或 WebSocket 历史，缺失上下文或上游明确拒绝时仍可能失败并保留原历史。两引擎在转发完整官方 Agent 通信工具调用前登记消息密文归属；缺少记录的历史通信密文也自动尝试续接，新的续接归属仅在有效完整响应后保存。两引擎共用本地 `codex_native_api/identity.sqlite` 明文／密文历史缓存，实例网关使用各 profile 隔离目录内的 `native-identity.sqlite`，独立于正文诊断／快照开关。缓存上限为每个检查点 8 MiB、总计 64 MiB 和 128 个检查点，淘汰不删除会话或密文归属。重放可能增加输入 token，上游对跨账号密文的接受情况仍待真实请求验证。失败不覆盖已成功代次，已成功代次在切换引擎和重启后保留；新的上游对话不改变目标账号身份。
+- **Claude 模型网关**：在 Codex「模型供应商」选择 Anthropic 协议，填写网关地址与 Key，选择 `x-api-key` 或 Bearer 鉴权；可从剪贴板导入 Claude Code settings 或桌面端 Gateway 配置，获取或手动填写模型目录。将对应 API Key 账号加入 API 服务后，模型会进入服务目录及接管的 Codex 模型选择器。Claude 协议行为参考 CLIProxyAPI `9717e325`：Rust 引擎支持流式回复、客户端工具发现、function/custom/namespace 与 MCP 工具回传、网页搜索结果及引用回放，以及 `/responses/compact` 和会话内压缩。搜索结果按调用方、账号与会话缓存，便于在 Codex 保存历史时缺少专有字段的情况下继续回放；压缩使用当前 Claude 模型生成摘要并保存为可继续使用的状态。终端、文件修改和多 Agent 等客户端工具仍由 Codex 执行并受其权限控制。结构化输出采用格式指令适配，不保证严格 JSON Schema 约束；网页搜索需要上游开放相应工具，Claude 协议适配本身不会增加生图等上游未提供的服务端能力。
+- **API 服务**：统一由宿主内的 Rust 引擎运行，支持 Responses HTTP/SSE/WebSocket、上下文压缩及 Chat Completions、Claude、Gemini、Ollama 协议兼容。旧 Go/legacy 选择自动迁移，保留账号池、代理、设置、端口、API Key 与历史记录；实例网关继续按 profile 隔离。已移除 Go 引擎和切换入口，不再依赖 Go 工具链或 sidecar。
+- **请求身份对照**：Rust 的请求记录「详情」可对照客户端原始 `Session-Id`、`Thread-Id`，以及每次上游尝试使用的请求头、账号和传输方式。关闭或清除正文快照仍保留这些本地诊断信息；客户端未提供与历史未采集分别显示，不按当前配置补填旧记录。这些头值不代表上游已接收请求。
+- **自动续接上下文**：Rust 默认自动尝试续接历史对话，支持切换账号，缺少本地归属记录不再单独阻断请求。调用方、账号池权限及 profile 隔离继续生效。完整 Responses 历史原样保留，包括 reasoning、compaction、工具与子 Agent 密文及 `item.id`／`call_id`；不解密、不丢弃，也不以摘要替代。完整自包含 `input` 可在授权目标账号建立新的上游 Session／Thread，保留客户端 Thread；增量请求继续使用有效上游状态、完整检查点或 WebSocket 历史，缺失上下文或上游明确拒绝时仍可能失败并保留原历史。Rust 在转发完整官方 Agent 通信工具调用前登记消息密文归属；缺少记录的历史通信密文也自动尝试续接，新的续接归属仅在有效完整响应后保存。Rust 保留本地 `codex_native_api/identity.sqlite` 明文／密文历史缓存，实例网关使用各 profile 隔离目录内的 `native-identity.sqlite`，独立于正文诊断／快照开关。缓存上限为每个检查点 8 MiB、总计 64 MiB 和 128 个检查点，淘汰不删除会话或密文归属。重放可能增加输入 token，上游对跨账号密文的接受情况仍待真实请求验证。失败不覆盖已成功代次，已成功代次在升级和重启后保留；新的上游对话不改变目标账号身份。
 - **语音反代**：支持 Codex backend 实时语音路由与 `/transcribe` 转写入口，并提供 `/v1/audio/transcriptions`、`/v1/audio/translations`、`/v1/audio/speech` 及无 `/v1` 的别名。OAuth 转写使用 ChatGPT backend：兼容入口支持 `file`、`language` 和 JSON／纯文本返回，`model` 仅作为兼容字段，实际模型由 backend 决定；字幕时间戳、流式转写及其他音频操作需使用支持相应接口的 API Key 供应商。原生 `/transcribe` 请求保留原有 multipart 参数，供应商侧未指定模型时使用 `gpt-4o-mini-transcribe`。请求上限为 26 MiB，超时为 2 分钟，音频内容不写入请求快照。只处理实际发送到本地网关的请求；客户端仍直连官方转写服务或自行限制麦克风时，不会因设置模型供应商而自动改走本地网关。 OAuth 转写可能被上游拒绝（包括 `403 cloudflare challenge`），本地适配无法保证上游接受。API 服务绑定的 Codex 客户端保留原生听写入口与转写流程，是否显示和可用由客户端原生能力与设置决定；Cockpit 不接管听写或强制启用麦克风。当前官方实时语音按钮仍要求 ChatGPT 登录态；网关实时语音从账号池选择 OAuth，不要求该账号就是绑定账号，尚未开放纯 API Key 实时语音路由。
 
 > ![Codex Accounts](docs/images/codex_list.png)
@@ -104,6 +120,10 @@ Codex 同样支持多账号多实例并行运行。比如同时打开两个 Code
 - **独立账号**：每个实例绑定不同账号并独立运行
 - **并行项目**：多实例同时处理不同任务/项目
 - **参数隔离**：支持自定义实例目录与启动参数
+- **批量续跑** 在「应用多开 → 会话续跑」选择桌面实例，启用续跑，将目标设为「停止前所有正在执行的会话」并填写提示词。通过 Cockpit 切号、重启或先停止再启动时，前后台会话会按实例分别核对。只向本次中断且未自行恢复的原会话各发送一次提示。已结束、有新回合、仍在运行或等待审批及输入的任务会跳过。
+- **运行中自动切号** 默认关闭。默认桌面实例启用自动切号和切号后启动 Codex 后，可在快捷设置开启「允许任务运行期间自动切号」。达到阈值且有可用账号时，倒计时期间可取消或选择等任务结束。此时按实际中断的会话恢复，使用已启用的续跑提示，否则使用默认提示。原有四种目标在其他操作中保持原行为。
+
+启动进度会逐条显示恢复结果。可取消尚未发送的提示，或单独重试确认未发送成功的会话。结果不确定时请先核对原会话，Cockpit 不会重发可能已送达的请求。上述功能依赖 Cockpit 启动的桌面实例，无法完整识别运行状态时不会强制自动切号。
 
 > ![Codex Instances](docs/images/codex_instances.png)
 
@@ -171,6 +191,7 @@ Codex 同样支持多账号多实例并行运行。比如同时打开两个 Code
 ### 8. Grok CLI 账号管理
 
 - **OAuth 授权**：支持 xAI 官方 OIDC device flow，在浏览器完成验证后自动保存账号
+- **接入 Codex API 服务**：在 **Grok CLI** 页面完成 OAuth 授权，再打开 **Codex → API 服务 → 添加账号**，按 **Grok** 筛选、勾选账号并保存。Cockpit 会创建与该 Grok 账号绑定的供应商条目，并为服务准备 xAI 凭据。
 - **API Key 与第三方接口**：支持官方 xAI API Key，也支持配置 OpenAI 兼容的第三方 `Base URL` 与模型 ID；配置写入账号专属 `config.toml`，密钥只在启动对应 CLI 进程时通过环境变量注入
 - **导入与脱敏导出**：可从默认 `~/.grok/auth.json` 或指定 JSON 导入官方凭据；账号页导出及通用账号备份均不含 access token/refresh token，不能用于恢复登录，迁移时需单独导入官方 `auth.json`
 - **真实切号**：将选中账号按 Grok CLI 官方 registry 格式写回默认 `~/.grok/auth.json`，并保留文件中其他 registry scope
@@ -207,6 +228,7 @@ Grok CLI 默认实例通常直接沿用官方 `~/.grok` 目录，启动时不设
 - **配额视图**：展示套餐与用量状态，并支持跳转官方网页查看配额详情
 - **批量管理**：支持标签与批量操作
 - **切号注入**：支持切号后按客户端本地认证存储规则注入并启动 CodeBuddy CN
+- **桌面版和 CLI 启动**：在账号总览点击「启动」后选择桌面版或 CLI。CLI 按账号记住工作目录，未检测到时可查看安装指引。
 
 #### 9.1 CodeBuddy CN 应用多开
 
@@ -215,6 +237,11 @@ Grok CLI 默认实例通常直接沿用官方 `~/.grok` 目录，启动时不设
 - **独立配置**：每个实例拥有独立的用户目录
 - **快速启停**：一键启动/停止/强制关闭实例
 - **窗口管理**：支持打开实例窗口与批量关闭
+
+#### CLI
+
+- 在 CodeBuddy 或 CodeBuddy CN 的账号总览选择账号，即可启动官方 `codebuddy` CLI。需预先安装 [CodeBuddy Code CLI](https://www.codebuddy.cn/docs/cli/installation)。
+- 在对应版本的「应用多开」切换到 CLI，可管理绑定该版本账号的命名实例。每个实例拥有自己的工作目录和 CLI 配置。
 
 ### 11. Qoder 账号管理
 
@@ -236,7 +263,7 @@ Grok CLI 默认实例通常直接沿用官方 `~/.grok` 目录，启动时不设
 - **账号导入**：支持本机导入与 JSON 导入
 - **配额视图**：展示套餐原始值、美元消耗/总额度与重置时间
 - **批量管理**：支持标签、筛选、导出与批量删除/刷新
-- **Trae 套件**：支持 Trae、TRAE SOLO、Trae CN、TRAE SOLO CN 默认客户端的本机导入与切号注入，默认独立展示，可在顶部布局中手动分组
+- **Trae 套件**：支持 Trae、TraeWork、Trae CN、TraeWork CN 默认客户端的本机导入与切号注入，默认独立展示，可在顶部布局中手动分组
 - **切号注入**：支持切号后按各客户端真实落盘规则写回并启动目标客户端
 
 #### 11.1 Trae 应用多开
@@ -291,6 +318,7 @@ Grok CLI 默认实例通常直接沿用官方 `~/.grok` 目录，启动时不设
   - `~/.codex`：Codex 官方当前登录 `auth.json`
   - `~/.grok`：Grok CLI 官方默认实例与当前登录 `auth.json`
   - `~/.zcode/v2`：ZCode 官方当前登录加密凭据与配额缓存
+  - 已保存的 2FA 及查询历史在应用数据目录的 `mfa_vault.sqlite` 中加密保存，APIKEY.FUN 保存的密钥写入加密文件 `apikey_fun_vault.json`。加密材料保存在应用数据目录中的私有密钥文件，旧 WebView 数据在迁移期间保留。
   - 系统应用数据目录下 `com.jlcodes.cockpit-tools`：宿主应用的 WebView 状态等；历史 `com.antigravity.cockpit-tools` 目录仅用于旧数据兼容导入
 - **Grok CLI 凭据不加密**：access token/refresh token 以明文 JSON 保存在本机，主要依赖操作系统账号隔离与本地文件权限保护；Unix 系统上凭据目录设为 `0700`、凭据文件设为 `0600`。脱敏导出不包含 token，不能作为登录备份
 - **WebSocket 默认仅本机访问**：监听 `127.0.0.1`，默认端口 `19528`，可在设置中关闭或改端口。
@@ -303,7 +331,7 @@ Grok CLI 默认实例通常直接沿用官方 `~/.grok` 目录，启动时不设
 
 ### WebSocket 账号切换 API
 
-`request.switch_account` 支持明确选择 Antigravity 客户端。未传 `runtime_target`，或传 `"antigravity_ide"`，保持原有 IDE 切号流程及现有启动/无感双通道设置；不会读取前端选择的客户端。
+`request.switch_account` 支持明确选择 Antigravity 客户端。未传 `runtime_target`，或传 `"antigravity_ide"`，选择 IDE。IDE 2.6 起使用共享凭据，启用切号启动时通过重启加载新账号。旧版 IDE 继续使用现有启动和无感切号设置。
 
 切换 Antigravity 桌面版及使用同一系统凭据的 `agy` CLI，可发送：
 
@@ -311,10 +339,10 @@ Grok CLI 默认实例通常直接沿用官方 `~/.grok` 目录，启动时不设
 {"type":"request.switch_account","payload":{"account_id":"<account-id>","request_id":"x","runtime_target":"antigravity","launch_on_switch":false}}
 ```
 
-- `runtime_target: "antigravity"`：复用桌面版切号认证规则；2.0 及以上版本写入系统凭据，并同步桌面版的本地回退文件 `~/.gemini/jetski-standalone-oauth-token`（保留 `id_token`，Unix 权限为 `0600`）；旧版写入本地 SQLite 登录状态。只有真实凭据及回退文件写入成功后才更新当前账号、默认实例绑定并通知切号结果。回退文件同步失败会明确报告系统凭据已写入并提示重试。
-- `launch_on_switch`：仅用于 `"antigravity"`，默认 `false`；不关闭或启动客户端，已运行桌面版可能需下次启动才使用新账号。显式传 `true` 才执行与桌面版 UI 相同的关闭、写入、重启流程。IDE 请求不要传此字段，继续使用现有设置。
+- `runtime_target: "antigravity"`：复用桌面版切号认证规则；2.0 及以上版本写入系统凭据，并同步桌面版的本地回退文件 `~/.gemini/jetski-standalone-oauth-token`，并同步已初始化的 `agy` 会话。凭据文件保留 `id_token`，Unix 权限为 `0600`。旧版桌面 App 写入本地 SQLite 登录状态。只有真实凭据及回退文件写入成功后才更新当前账号、默认实例绑定并通知切号结果。回退文件同步失败会明确报告系统凭据已写入并提示重试。
+- `launch_on_switch`：仅用于 `"antigravity"`，默认 `false`；不关闭或启动客户端，已运行桌面版可能需下次启动才使用新账号。显式传 `true` 时只启动或重启桌面版。IDE 请求沿用已保存的隐式启动偏好和无感切号设置。
 - `request_id`：可选，传入后返回对应的 `response.success` 或 `response.error`。不支持的目标、凭据写入失败或并发桌面切号会返回错误，不报告成功；凭据已切换但启动失败会明确报告启动错误。无效目标返回 `WS_SWITCH_TARGET_INVALID`，在 IDE 请求中传启动策略返回 `WS_SWITCH_LAUNCH_POLICY_INVALID`；并发桌面切号返回 `ANTIGRAVITY_SWITCH_BUSY`，账号准备超时返回 `ANTIGRAVITY_SWITCH_PREPARATION_TIMEOUT`。
-- `ANTIGRAVITY_SWITCH_STATE_SAVE_FAILED` 表示客户端凭据已切换，但 Tools 当前账号状态保存失败，请重试切号。默认实例绑定更新保留原有尽力保存行为，失败会记录日志。
+- `ANTIGRAVITY_SWITCH_STATE_SAVE_FAILED` 表示客户端凭据已切换，但 Tools 当前账号状态保存失败，请重试切号。共享登录会同步保存两端的默认账号绑定。
 
 ## 设置项说明（小白版）
 
@@ -370,10 +398,13 @@ Grok CLI 默认实例通常直接沿用官方 `~/.grok` 目录，启动时不设
 前往 [GitHub Releases](https://github.com/jlcodes99/cockpit-tools/releases) 下载对应系统的安装包：
 
 *   **macOS**: `.dmg` (Apple Silicon & Intel)
-*   **Windows**: `.msi`（推荐）、`.exe`，或 `x64-portable.zip`（解压即用，无需安装）
+*   **Windows x64**：`_x64_en-US.msi`（推荐）、`_x64-setup.exe`，或 `x64-portable.zip`（解压即用）
+*   **Windows ARM64**：`_arm64-setup.exe`
 
 Windows 便携包解压后直接运行其中的 `Cockpit Tools.exe`（或同名主程序）。系统需要 Windows 10/11 的 Microsoft Edge WebView2 Runtime；账号和配置仍按当前 Windows 用户目录保存，不会随 ZIP 文件夹自动迁移。
-*   **Linux**: `.deb` (Debian/Ubuntu)、`.rpm` 或 `.AppImage` (通用)
+*   **Linux**: `.deb` (Debian/Ubuntu)、`.rpm` 或 `.AppImage`
+
+Ubuntu 20.04 无法安装当前 `.deb`，其软件源缺少 `libwebkit2gtk-4.1-0`。当前 x64 AppImage 的主程序需要 glibc 2.34，Ubuntu 20.04 提供 glibc 2.31。可使用 Ubuntu 24.04 LTS，源码构建见 [Ubuntu 24.04 编译指南](docs/build-wsl2-ubuntu24.md)。
 
 ### 选项 B: Homebrew 安装 (macOS)
 
@@ -384,11 +415,7 @@ brew tap jlcodes99/cockpit-tools https://github.com/jlcodes99/cockpit-tools
 brew install --cask cockpit-tools
 ```
 
-如果遇到 macOS “应用已损坏”或无法打开，也可以使用 `--no-quarantine` 安装：
-
-```bash
-brew install --cask --no-quarantine cockpit-tools
-```
+macOS 正式包的发布流程要求 Apple Developer ID 签名与公证；正常安装无需添加 `--no-quarantine`。历史未签名版本不会因流程更新而自动获得签名。
 
 如果提示已存在应用（例如：`already an App at '/Applications/Cockpit Tools.app'`），请先删除旧版本再安装：
 
@@ -405,17 +432,16 @@ brew install --cask --force cockpit-tools
 
 ### 🛠️ 常见问题排查 (Troubleshooting)
 
+#### Windows：Codex 反复提示“Windows 设置未完成”？
+
+若当前错误为 `helper_sandbox_lock_failed` 且 `.sandbox-bin` 目录访问被拒绝，请参阅[Codex Windows 沙箱临时恢复说明](docs/codex-windows-sandbox-recovery.md)。该问题已在 Codex 上游报告；恢复工具默认只读，需手动修复并保留回滚备份。
+
+
 #### macOS 提示“应用已损坏，无法打开”？
-由于 macOS 的安全机制，非 App Store 下载的应用可能会触发此提示。当前开源发布流程尚未接入 Apple Developer ID 签名和公证，因此部分系统版本会显示更严格的 Gatekeeper 提示。您可以按照以下步骤快速修复：
 
-1.  **命令行修复** (推荐):
-    打开终端，执行以下命令：
-    ```bash
-    sudo xattr -rd com.apple.quarantine "/Applications/Cockpit Tools.app"
-    ```
-    > **注意**: 如果您修改了应用名称，请在命令中相应调整路径。
+新的 macOS 正式发布流程会验证 Developer ID 签名、Apple 公证和公证票据，覆盖应用、自动更新包及最终 DMG。首次打开仍可能出现“从互联网下载，是否打开”的正常确认。
 
-2.  **或者**: 在“系统设置” -> “隐私与安全性”中点击“仍要打开”。
+如果仍提示损坏，请从[官方 Releases](https://github.com/jlcodes99/cockpit-tools/releases)重新下载已注明签名与公证的版本，核对 `SHA256SUMS.txt` 并重新安装。历史未签名包、本地开发包或被修改的应用仍可能被拦截；不要直接把安全警告视为误报，也不需要默认关闭 Gatekeeper 或移除隔离属性。问题持续时，请提供版本、芯片架构及完整提示。
 
 ---
 
@@ -445,6 +471,63 @@ npm run tauri dev
 npm run tauri build
 ```
 
+### 命令行
+
+macOS 和 Windows 桌面包随附 `cockpit-cli`。打开 **设置 → 关于 → 命令行工具**，选择 **安装命令**，按需 **加入 PATH**，再打开一个新终端。设置页可复制验证命令。
+
+从带有 CLI 附件的 [GitHub Release](https://github.com/jlcodes99/cockpit-tools/releases) 下载 `cockpit-cli_<版本>_linux_<架构>.tar.gz`。按机器选择 `x86_64` 或 `aarch64`，解压后运行 `./cockpit-cli list codex --json`。发布构建使用 Ubuntu 22.04（x86_64）和 Ubuntu 24.04（aarch64），运行需要系统提供 OpenSSL 3 运行库，无需桌面环境。
+
+也可以从源码运行。脚本可用 `--json` 读取标准输出，失败时检查非零退出码和标准错误。
+
+```bash
+cargo run --locked --package cockpit-cli -- list codex --json
+cargo run --locked --package cockpit-cli -- switch codex "你的账号ID" --json
+cargo run --locked --package cockpit-cli -- switch cursor "你的账号ID" --json
+```
+
+#### 全平台账号自动化
+
+启动与 CLI 协议版本匹配的 Cockpit Tools 桌面端后，在同一台机器、同一用户下运行以下命令。使用开发版或自定义数据目录时，CLI 也要使用对应的配置。桌面端的 Codex API 服务可以保持关闭。
+
+```bash
+cockpit-cli account platforms --json
+cockpit-cli account list codex --json
+cockpit-cli account quota codex "账号ID" --json
+cockpit-cli account quota codex "账号ID" --refresh --json
+cockpit-cli account switch cursor "账号ID" --json
+cockpit-cli account list codebuddy_cn --json
+cockpit-cli account list codebuddy_cn_cli --json
+cockpit-cli account quota codebuddy_cn_cli "账号ID" --refresh --json
+cockpit-cli account switch codebuddy_cn_cli "账号ID" --json
+cockpit-cli api-service members --json
+cockpit-cli api-service add "Codex账号ID" --json
+cockpit-cli api-service remove "服务成员账号ID" --json
+```
+
+- `account platforms` 列出可用目标 ID。`account list` 返回账号 ID、显示信息、原始套餐和标签。额度与切号使用所选目标的精确账号 ID。
+- `account quota` 读取已保存的额度。支持实时刷新的账号可加 `--refresh`。结果的 `quota.status` 为 `available`、`stale`、`failed` 或 `unavailable`，`quota.data` 随平台变化。上游未提供额度时保留未知状态。
+- `account switch <目标> <账号 ID> --json` 复用目标客户端的切号流程。加 `--launch` 可明确要求启动或重启，例如 `cockpit-cli account switch codex <账号 ID> --launch --json`。省略时使用该平台原有行为。用 `cockpit-cli account codex-status --json` 查看默认 Codex 实例的绑定和运行状态。通过返回的 `effect`、`warnings` 或错误码核对结果。
+- `cockpit-cli t3code instances --json` 列出 T3 Code 实例。`cockpit-cli t3code providers --json` 查看默认实例的提供方绑定、可选账号和缓存额度。`cockpit-cli t3code switch antigravity <账号 ID> --json` 修改默认 Antigravity 提供方账号。用 `--instance` 指定 T3 Code 实例，或用 `--provider` 指定提供方实例。已有并行提供方的账号可以排队设为默认。
+- `codebuddy_cn` 和 `codebuddy_cn_cli` 的 `account list` 都列出所有已保存的国内站账号，每个账号附带缓存积分摘要。两个目标的 `account quota` 都返回同一格式的积分包明细，`platform` 为 `codebuddy_cn`，`--refresh` 可刷新数据。`quota.data` 包含剩余积分、24 小时内到期的积分和最近已知到期时间。时间戳以毫秒为单位。`unlimited: true` 表示额度不限，`expiryComplete: false` 表示到期数据不全。
+- 两种查询的 `rateLimit` 来自 Cockpit 已有的模型探测结果和关联的本地 WorkBuddy 日志。每条记录包括模型（已知时）、预计恢复时间 `resetAtMs` 和确认恢复时间 `recoveredAtMs`。`reset_elapsed` 表示已到预计恢复时间，仍待确认。`not_observed` 表示没有近期记录，`unavailable` 表示暂时无法读取。查询不会发起模型探测。
+- `account switch codebuddy_cn_cli` 需要本机已安装 CodeBuddy Code CLI，且运行支持该目标的新版 Cockpit 桌面端。命令使用列表中的账号 ID，在 Cockpit 配置的终端里启动国内站 CLI。账号选择只对这次启动生效。返回 `cli_launch_dispatched` 表示启动命令已交给终端。
+- `api-service members` 列出全局 API 服务成员，包含成员账号 ID、来源账号 ID、接入方式和暂停状态。`add` 通过现有本地接入规则加入已保存的 Codex 账号，返回新增 ID 和跳过原因。`remove` 使用成员列表中的 `accountId`，返回实际移出的成员 ID，保留原账号。
+- 新命令在标准输出返回 JSON，`--json` 时使用单行格式。失败通过非零退出码和标准错误返回。旧的顶层 `list` 和 `switch` 仍可用于其原有平台的无桌面操作。
+
+#### 本机 MCP 与技能
+
+安装命令行工具后，可用 **复制接入提示词** 一起配置 MCP 和 Skill，也可分别复制各自的提示词。把提示词交给同一台电脑上的 AI 客户端执行。调用 MCP 的 `check_connection` 或运行 `cockpit-cli doctor --json`，可验证与当前数据配置下的 Cockpit 桌面端的连接。
+
+在 macOS 或 Windows 的 **设置 → 关于 → 命令行工具** 安装或更新命令，然后复制 **Codex 配置** 或 **MCP JSON** 到客户端。也可以手动配置本机 MCP 客户端启动 `cockpit-cli mcp`，使用 CLI 的绝对路径。例如在 Codex 中：
+
+```bash
+codex mcp add cockpit-tools -- "/绝对路径/cockpit-cli" mcp
+```
+
+账号操作使用同机、同用户、同数据目录的 Cockpit 桌面端。工具沿用现有 CLI 的结果，可查询平台、账号、已保存的额度，按需请求实时刷新，切换账号，以及查询、添加和移出 Codex API 服务成员。`list_platforms` 可查看 CLI 自身支持的目标。切号可能启动或重启相应客户端，工具会返回执行结果和警告。
+
+选择 **导出技能** 保存 `SKILL.md`，或运行 `cockpit-cli skill` 获取同一份 [cockpit-local 技能](skills/cockpit-local/SKILL.md)。将文件放进 AI 客户端使用的 `cockpit-local` 技能目录。技能可以使用已连接的 MCP，也可以通过 CLI 的 `--json` 参数调用同一组操作。
+
 ---
 
 ## Star History
@@ -455,13 +538,11 @@ npm run tauri build
 
 ## 💬 交流群
 
-QQ 交流群、微信群或新建的 Telegram 畅聊群都可以加入。
+可以通过微信联系。
 
-新建 Telegram 畅聊群：[点击加入](https://t.me/+Y8gMv4SlZUU2MWY1)
-
-| QQ 群 | 微信（个人） |
-| :---: | :---: |
-| <img src="docs/images/qq_group_20260404_183718.png" alt="QQ 群二维码" width="200" /> | <img src="docs/images/wechat_info.jpg" alt="微信联系二维码" width="200" /> |
+| 微信（个人） |
+| :---: |
+| <img src="docs/images/wechat_info.jpg" alt="微信联系二维码" width="200" /> |
 
 ---
 

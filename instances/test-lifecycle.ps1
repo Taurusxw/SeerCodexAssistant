@@ -48,6 +48,15 @@ function Assert-Protected {
     Assert-Fixture (@($script:actions | Where-Object { $_.Id -notin @(100,101,110) }).Count -eq 0) 'An unrelated process received an action.'
 }
 Reset-Fixture
+$launchIdentity=Get-Codex1ProcessIdentity $script:processes[0]
+$script:processes+=New-FixtureProcess 102 0 $script:layout.AppDataDir
+$script:processes+=New-FixtureProcess 103 102 '' 'codex.exe'
+$script:spawnDescendantOnForce=$true
+Assert-Fixture (Stop-Codex1LaunchedProcess -Layout $script:layout -Identity $launchIdentity -TimeoutSeconds 1) 'The launch rollback did not stop the proven root.'
+Assert-Fixture (@($script:processes|Where-Object ProcessId -in @(100,101,112)).Count -eq 0) 'The launch rollback left a member of the proven tree.'
+Assert-Fixture (@($script:processes|Where-Object ProcessId -in @(102,103)).Count -eq 2) 'The launch rollback affected the other root using the same profile.'
+Assert-Fixture (@($script:actions|Where-Object Id -notin @(100,101,112)).Count -eq 0) 'The launch rollback targeted an unrelated process.'
+Reset-Fixture
 $owned=$script:layout.AppDataDir
 foreach ($command in @(
     ('ChatGPT.exe --user-data-dir="'+$owned+'"'),

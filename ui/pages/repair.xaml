@@ -3,28 +3,39 @@
     <ScrollViewer x:Name="MaintenanceScroll" Style="{StaticResource PageScroll}">
       <StackPanel>
         <TextBlock x:Name="MaintenanceHeading" Text="检查与修复" Style="{StaticResource PageTitle}" />
-        <TextBlock x:Name="MaintenanceIntro" Style="{StaticResource PageIntro}" />
-        <CheckBox x:Name="RepairSandboxCheck" Margin="0,0,0,12" AutomationProperties.Name="修复当前实例 Windows 沙盒">
-          <TextBlock Text="修复 Windows 沙盒（可能需要管理员权限）" FontSize="12" />
-        </CheckBox>
-        <CheckBox x:Name="RepairSharedRuntimeCheck" Margin="0,0,0,12" AutomationProperties.Name="修复桌面共享运行文件">
-          <TextBlock Text="修复桌面共享运行文件（需关闭两个实例及其后台）" FontSize="12" />
-        </CheckBox>
-        <CheckBox x:Name="BuildAdapterCheck" Margin="0,0,0,12" AutomationProperties.Name="编译增强后台（仅在没有可用缓存时执行）">
-          <TextBlock Text="编译增强后台（仅在没有可用缓存时执行）" FontSize="12" />
-        </CheckBox>
-        <Border Padding="12" Margin="0,0,0,12" Style="{StaticResource PanelCard}">
+        <TextBlock x:Name="MaintenanceIntro" Text="检查运行文件、配置、会话、登录与线路。" Style="{StaticResource PageIntro}" />
+        <TextBlock x:Name="SandboxRepairHint" Visibility="Collapsed" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,12" AutomationProperties.LiveSetting="Polite" />
+        <Border Padding="14,11" Margin="0,0,0,12" Style="{StaticResource PanelCard}">
           <StackPanel>
-            <TextBlock x:Name="MaintenanceStatusText" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite" />
-            <TextBlock x:Name="MaintenanceDetail" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,5,0,0" />
-            <TextBlock x:Name="RepairProgressText" Text="等待开始" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite" />
-            <ProgressBar x:Name="RepairProgressBar" Height="6" Margin="0,8,0,8" Minimum="0" Maximum="100" BorderThickness="0" Background="#E5ECF6" Foreground="{DynamicResource AccentBrush}" AutomationProperties.Name="当前实例修复进度" />
-            <TextBox x:Name="RepairLogBox" Text="尚无检查日志。" Height="140" Padding="10,8" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="{DynamicResource ConsoleBrush}" Foreground="{DynamicResource ConsoleTextBrush}" BorderThickness="0" AutomationProperties.Name="当前实例实时修复日志" />
+            <TextBlock x:Name="MaintenanceStateText" Style="{StaticResource SectionTitle}" AutomationProperties.LiveSetting="Polite" />
+            <TextBlock x:Name="MaintenanceStateDetail" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,5,0,0" TextWrapping="Wrap" />
+            <TextBlock x:Name="RepairHistoryNotice" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,5,0,0" TextWrapping="Wrap" Visibility="Collapsed" />
           </StackPanel>
         </Border>
-        <Expander x:Name="RepairResultsExpander" Header="逐项检查结果" IsExpanded="False" Margin="0,0,0,10" AutomationProperties.Name="展开逐项检查结果">
+        <Expander x:Name="RepairAdvancedOptions" Header="高级修复选项" Visibility="Collapsed" Margin="0,0,0,10" AutomationProperties.Name="高级修复选项">
+          <Border Padding="14,11" Margin="0,8,0,0" Style="{StaticResource PanelCard}">
+            <StackPanel>
+              <CheckBox x:Name="RepairSandboxCheck" MinHeight="24" AutomationProperties.Name="Windows 沙盒修复" AutomationProperties.HelpText="沙盒初始化或工作区读写失败时使用，可能需要管理员授权。">
+                <TextBlock Text="Windows 沙盒修复" />
+              </CheckBox>
+              <TextBlock Text="沙盒初始化或工作区读写失败时使用，可能需要管理员授权。" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="24,2,0,10" TextWrapping="Wrap" />
+              <CheckBox x:Name="RepairSharedRuntimeCheck" MinHeight="24" AutomationProperties.Name="桌面共享运行文件修复">
+                <TextBlock Text="桌面共享运行文件修复" />
+              </CheckBox>
+              <TextBlock x:Name="RepairSharedRuntimeHint" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="24,2,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+            </StackPanel>
+          </Border>
+        </Expander>
+        <Border x:Name="MaintenanceFeedbackPanel" Visibility="Collapsed" Padding="14,11" Margin="0,0,0,12" Style="{StaticResource PanelCard}">
+          <StackPanel>
+            <TextBlock x:Name="MaintenanceStatusText" Style="{StaticResource SectionTitle}" AutomationProperties.LiveSetting="Polite" />
+            <TextBlock x:Name="MaintenanceDetail" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,5,0,0" TextWrapping="Wrap" />
+            <TextBlock x:Name="RepairProgressText" Visibility="Collapsed" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,5,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+            <ProgressBar x:Name="RepairProgressBar" Visibility="Collapsed" Height="5" Margin="0,8,0,0" Minimum="0" Maximum="100" BorderThickness="0" Background="{DynamicResource RailBrush}" Foreground="{DynamicResource AccentBrush}" AutomationProperties.Name="检查与修复进度" />
+          </StackPanel>
+        </Border>
+        <Expander x:Name="RepairResultsExpander" Header="逐项检查结果" Visibility="Collapsed" Margin="0,0,0,10" AutomationProperties.Name="逐项检查结果">
           <StackPanel Margin="0,8,0,0">
-            <TextBlock x:Name="RepairEmptyText" Text="尚无检查结果。" FontSize="12" Foreground="{DynamicResource MutedBrush}" />
             <ItemsControl x:Name="RepairResultsList">
               <ItemsControl.ItemTemplate>
                 <DataTemplate>
@@ -46,11 +57,15 @@
             </ItemsControl>
           </StackPanel>
         </Expander>
+        <Expander x:Name="RepairLogExpander" Header="本次运行日志" Visibility="Collapsed" Margin="0,0,0,10" AutomationProperties.Name="本次运行日志">
+          <TextBox x:Name="RepairLogBox" Margin="0,8,0,0" MaxHeight="156" Padding="10,8" FontFamily="Consolas, Microsoft YaHei UI" FontSize="12" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="{DynamicResource ConsoleBrush}" Foreground="{DynamicResource ConsoleTextBrush}" BorderThickness="0" AutomationProperties.Name="当前实例实时检查与修复日志" />
+        </Expander>
       </StackPanel>
     </ScrollViewer>
   </TabItem>
   <StackPanel x:Name="MaintenanceActions" Orientation="Horizontal" HorizontalAlignment="Right">
-    <Button x:Name="OpenRepairReportButton" Content="修复记录" MinWidth="76" Padding="10,8" Margin="0,0,8,0" AutomationProperties.Name="查看当前实例修复记录" />
+    <Button x:Name="OpenRepairReportButton" Content="修复记录" Visibility="Collapsed" MinWidth="76" Padding="10,8" Margin="0,0,8,0" AutomationProperties.Name="查看当前实例修复记录" />
+    <Button x:Name="CheckInstanceButton" Content="仅检查" Visibility="Collapsed" MinWidth="76" Padding="10,8" Margin="0,0,8,0" />
     <Button x:Name="RepairInstanceButton" Content="检查并修复" MinWidth="112" Padding="12,8" Style="{StaticResource PrimaryButton}" />
   </StackPanel>
 </WorkspacePage>

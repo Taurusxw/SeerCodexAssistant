@@ -4,7 +4,10 @@ function Test-LauncherProxyBusy {
 }
 
 function Reset-LauncherProxyContext {
-    $script:proxyView = [pscustomobject]@{ Candidates=@(); Source=$null; RegionId=$null }
+    $script:proxyView = [pscustomobject]@{
+        Candidates=@(); Source=$null; ClashId=$null; RegionId=$null; SystemId=$null
+        CatalogError=''; RequiresSelection=$false
+    }
     $script:updatingProxyPickers = $true
     try {
         $window.FindName('SourcePicker').SelectedItem = $window.FindName('SourcePicker').Items[0]
@@ -22,41 +25,58 @@ function Get-LauncherProxySource {
 function Restore-LauncherConfiguration {
     $saved=Get-CodexLauncherSavedView -ProfileDir $script:activeInstance.ProfileDir
     $script:launcherVersion=$saved.Version
-    $versionText.Text=if($saved.Version){"Codex $($saved.Version) · 上次读取"}else{'启动时核验 Codex 版本'}
-    $script:proxyView.Source=$saved.Source
-    $script:proxyView.RegionId=$saved.RegionId
-    Set-LauncherProxyCandidates -Candidates @($saved.Candidates) -SelectedId $saved.SelectedId
+    $versionText.Text=if($script:desktopVersionLabel){$script:desktopVersionLabel}elseif($saved.Version){"Codex $($saved.Version) · 上次读取"}else{'启动时核验 Codex 版本'}
+    $state=$script:proxyView
+    $state.Source=$saved.Source
+    $state.ClashId=if($saved.ClashId){$saved.ClashId}elseif($state.Source -eq 'clash'){$saved.SelectedId}
+    $state.RegionId=if($state.Source -eq '365vpn' -and $saved.SelectedId){$saved.SelectedId}else{$saved.RegionId}
+    if($state.Source -eq 'system'){$state.SystemId=$saved.SelectedId}
+    $state.CatalogError=[string]$saved.CatalogError
+    $state.RequiresSelection=[bool]$saved.RequiresSelection
+    $state.Candidates=@($saved.Candidates)
+    Update-LauncherProxyView
     $script:instanceCandidatesLoaded=$true
     Update-LauncherControls
 }
 
+function Get-LauncherProxySelectionId {
+    switch ($script:proxyView.Source) {
+        'clash' { $script:proxyView.ClashId }
+        '365vpn' { $script:proxyView.RegionId }
+        'system' { $script:proxyView.SystemId }
+    }
+}
+
 function Save-LauncherProxyView {
     try {
-        $selected=$candidateList.SelectedItem
-        Save-CodexLauncherView -ProfileDir $script:activeInstance.ProfileDir -SelectedId $(if($selected){$selected.Id}else{''}) -Source $script:proxyView.Source -RegionId $script:proxyView.RegionId -Version $script:launcherVersion
+        Save-CodexLauncherView -ProfileDir $script:activeInstance.ProfileDir -SelectedId (Get-LauncherProxySelectionId) -Source $script:proxyView.Source -ClashId $script:proxyView.ClashId -RegionId $script:proxyView.RegionId -Version $script:launcherVersion
     } catch {
         Set-LauncherStatus -Title '显示设置未保存' -Detail $_.Exception.Message -Kind Error
     }
 }
 
 function Update-LauncherProxyView {
-    param([string]$SelectedId)
     $state = $script:proxyView
+    $selectedId = Get-LauncherProxySelectionId
     $sourceItems = @($state.Candidates | Where-Object { (Get-LauncherProxySource $_) -eq $state.Source })
     $requested = $sourceItems | Where-Object Id -eq $SelectedId | Select-Object -First 1
     $preferred = $sourceItems | Where-Object IsPreferred | Select-Object -First 1
     $region = $null
     if ($state.Source -eq '365vpn') {
-        $region = if ($requested) { $requested } else { $sourceItems | Where-Object Id -eq $state.RegionId | Select-Object -First 1 }
-        if (-not $region) { $region = $preferred }
-        if (-not $region) { $region = $sourceItems | Where-Object ExpectedCountry -eq 'US' | Select-Object -First 1 }
-        if (-not $region) { $region = $sourceItems | Select-Object -First 1 }
-        $state.RegionId = if ($region) { $region.Id } else { $null }
-        $visible = @($sourceItems | Where-Object Id -eq $state.RegionId)
+        $region = $requested
+        if (-not $selectedId) {
+            $region = $preferred
+            if (-not $region) { $region = $sourceItems | Where-Object ExpectedCountry -eq 'US' | Select-Object -First 1 }
+            if (-not $region) { $region = $sourceItems | Select-Object -First 1 }
+        }
+        $visible = @($sourceItems | Where-Object Id -eq $region.Id)
     } else { $visible = $sourceItems }
-    $selected = $visible | Where-Object { $_.Id -eq $SelectedId -and $_.IsSelectable } | Select-Object -First 1
-    if (-not $selected) { $selected = $visible | Where-Object { $_.IsPreferred -and $_.IsSelectable } | Select-Object -First 1 }
-    if (-not $selected) { $selected = $visible | Where-Object IsSelectable | Select-Object -First 1 }
+    $selected = $visible | Where-Object { $_.Id -eq $selectedId -and $_.IsSelectable } | Select-Object -First 1
+    if ($state.RequiresSelection) { $selected = $null }
+    elseif (-not $selectedId) {
+        $selected = $visible | Where-Object { $_.IsPreferred -and $_.IsSelectable } | Select-Object -First 1
+        if (-not $selected) { $selected = $visible | Where-Object IsSelectable | Select-Object -First 1 }
+    }
     $script:updatingProxyPickers = $true
     $script:updatingCandidates = $true
     try {
@@ -68,30 +88,38 @@ function Update-LauncherProxyView {
         $candidateList.SelectedItem = $selected
         $timeZoneBox.Text = if ($selected) { if ($selected.TimeZone) { $selected.TimeZone } else { '首次检测后自动匹配' } } else { '' }
     } finally { $script:updatingCandidates = $false; $script:updatingProxyPickers = $false }
-    $sourceName = if ($state.Source -eq '365vpn') { '365VPN' } else { 'Clash' }
+    $sourceName = switch ($state.Source) { '365vpn' { '365VPN' }; 'system' { '当前网络' }; default { 'Clash' } }
     $candidateCountText.Text = if ($state.Source -eq '365vpn') { "365VPN · $($sourceItems.Count) 个地区" } else { "Clash · $($visible.Count) 个套装" }
     $emptyText.Visibility = if ($visible.Count) { 'Collapsed' } else { 'Visible' }
-    if ($selected) {
+    if ($state.CatalogError) {
+        $emptyText.Text = '请刷新线路后核对选项。'
+        Set-LauncherStatus -Title '线路配置读取失败' -Detail $state.CatalogError -Kind Error
+    } elseif ($selected) {
         Set-LauncherStatus -Title '套装已载入' -Detail '启动时会核验线路出口并匹配时区。'
-    } else {
-        $detail = if ($state.Source -eq '365vpn') {
-            if ($region -and $region.Summary) { $region.Summary } else { '请安装并登录 365VPN 后刷新地区配置。' }
-        } else { '请在 Clash 中确认所选来源的节点配置后刷新。' }
+    } elseif ($selectedId) {
+        $detail = if ($requested -and $requested.Summary) { $requested.Summary } else { '请刷新线路，或明确选择其他可用线路。' }
         $emptyText.Text = $detail
-        Set-LauncherStatus -Title "$sourceName 套装暂不可用" -Detail $(if ($visible.Count) { '可刷新配置，或切换地区、线路来源。' } else { $detail }) -Kind Error
+        Set-LauncherStatus -Title "$sourceName 已选线路暂不可用" -Detail $detail -Kind Error
+    } else {
+        $explanation = $visible | Where-Object Summary | Select-Object -First 1
+        $detail = if ($explanation) { $explanation.Summary } elseif ($state.Source -eq '365vpn') {
+            '请安装并登录 365VPN 后刷新地区配置。'
+        } elseif ($state.Source -eq 'system') { '请检查便携版网络配置后刷新。' }
+        else { '请在 Clash 中确认所选来源的节点配置后刷新。' }
+        $emptyText.Text = $detail
+        Set-LauncherStatus -Title "$sourceName 套装暂不可用" -Detail $detail -Kind Error
     }
 }
 
-function Set-LauncherProxyCandidates {
-    param([object[]]$Candidates, [string]$SelectedId)
-    $script:proxyView.Candidates = @($Candidates)
-    $selected = $Candidates | Where-Object Id -eq $SelectedId | Select-Object -First 1
-    if (-not $script:proxyView.Source) {
-        if (-not $selected) { $selected = $Candidates | Where-Object IsPreferred | Select-Object -First 1 }
-        $script:proxyView.Source = if ($selected) { Get-LauncherProxySource $selected } else { 'clash' }
+function Set-LauncherProxySelection {
+    param($Candidate)
+    switch ($script:proxyView.Source) {
+        'clash' { $script:proxyView.ClashId = $Candidate.Id }
+        '365vpn' { $script:proxyView.RegionId = $Candidate.Id }
+        'system' { $script:proxyView.SystemId = $Candidate.Id }
     }
-    if ($selected) { $script:proxyView.Source = Get-LauncherProxySource $selected }
-    Update-LauncherProxyView -SelectedId $SelectedId
+    $script:proxyView.RequiresSelection = $false
+    $script:proxyView.CatalogError = ''
 }
 
 function Complete-LauncherProxyCandidate {
@@ -105,11 +133,13 @@ function Complete-LauncherProxyCandidate {
     $resolved.StatusText = '已关联时区'
     $resolved.StatusBrush = '#14734E'
     if ($Context.Launch) { $resolved.PortText = $Data.Proxy }
-    foreach ($candidate in $script:proxyView.Candidates) { $candidate.IsPreferred = $candidate.EnvironmentId -eq $Context.EnvironmentId }
     $script:updatingCandidates = $true
     try { $candidateList.Items.Refresh() } finally { $script:updatingCandidates = $false }
     if ($candidateList.SelectedItem -and $candidateList.SelectedItem.EnvironmentId -eq $Context.EnvironmentId) { $timeZoneBox.Text = $Data.TimeZone }
-    Save-LauncherProxyView
+    if ($Context.Launch) {
+        Set-LauncherProxySelection -Candidate $resolved
+        Save-LauncherProxyView
+    }
 }
 
 function Initialize-LauncherProxyUi {
@@ -126,6 +156,8 @@ function Initialize-LauncherProxyUi {
         $source = $window.FindName('SourcePicker').SelectedItem
         if (-not $source) { return }
         $script:proxyView.Source = $source.Id
+        $script:proxyView.RequiresSelection = $false
+        $script:proxyView.CatalogError = ''
         Update-LauncherProxyView
         Update-LauncherControls
         Save-LauncherProxyView
@@ -139,8 +171,8 @@ function Initialize-LauncherProxyUi {
         }
         $region = $window.FindName('RegionPicker').SelectedItem
         if (-not $region) { return }
-        $script:proxyView.RegionId = $region.Id
-        Update-LauncherProxyView -SelectedId $region.Id
+        Set-LauncherProxySelection -Candidate $region
+        Update-LauncherProxyView
         Update-LauncherControls
         Save-LauncherProxyView
     })

@@ -1,11 +1,10 @@
 # WebCodex Windows 运行组件
 
-本目录使用 [yyjeqhc/webcodex v0.5.0](https://github.com/yyjeqhc/webcodex/releases/tag/v0.5.0) 的 Windows x64 发布包，源码提交为 `354541eaa729a1c4bb6f35d4add46a95db4fbca4`。
+本目录使用 yyjeqhc/webcodex v0.5.1 的 Windows x64 发布包，源码提交为 `026413dce8a7166a3ba27d8df19e321a46782532`。[官方发行说明](https://github.com/yyjeqhc/webcodex/releases/tag/v0.5.1)
 
-发布包：`webcodex-v0.5.0-win32-x64.tar.gz`。
+- 发布包 `webcodex-v0.5.1-win32-x64.tar.gz`（41,019,768 字节）
+- SHA-256 `9416a60fcbdb55fbad0e9a7ff7a8f97356a2ebef4cf826dc01879d22b917079c`
 
-SHA-256：`59dfd9309ce8bbd830b3354544ee4ff498ff9510ca1c1a7b7fcf4b800fc8c97a`。
-
-`chat-bridge/install.py` 下载、校验并安装三项原生程序；`runtime/release.json` 记录当前程序哈希。仅保留当前一套程序。上游许可证原文保存在 `LICENSE`。
+`chat-bridge/install.py` 校验发布包和三项程序的版本后更新 `runtime`。`runtime/release.json` 记录当前版本与程序哈希。升级时原 v0.5.0 运行目录保存在 `.install-backup-0.5.0`。如果目录切换失败，安装脚本恢复原运行目录。上游许可证原文保存在 `LICENSE`。
 
 本地适配和界面由 `chat-bridge` 模块负责，上游二进制保持发布原样。

@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 RELAY = ROOT / 'third_party/codex-overload-fix/relay/relay.py'
-WRAPPER = ROOT / 'standalone-helper/target/release/capacity-runtime-v1/codex-overload-backend.exe'
+WRAPPER = ROOT / 'standalone-helper/target/release/relay-runtime-v2/codex-overload-backend.exe'
 CLI = None
 
 
@@ -131,44 +131,42 @@ class Fixture:
 def relay(fixture, *, backoff='0.01', extra=(), profile=None):
     with tempfile.TemporaryDirectory(prefix='seer-relay-test-') as tmp:
         path = Path(tmp)
-        log = (path / 'relay.log').open('w+', encoding='utf-8')
-        ready = path / 'ready.json'
-        env = dict(os.environ, CODEX_HOME=str(profile or path / 'profile'))
-        process = subprocess.Popen([sys._base_executable, '-u', str(RELAY), '--port', '0',
-            '--upstream', fixture.url, '--ready-file', str(ready), '--nonce', 'fixture',
-            '--backoff-base', backoff, '--backoff-max', backoff,
-            '--network-backoff-base', backoff, '--network-backoff-max', backoff, *extra],
-            stdout=log, stderr=log, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
-        try:
-            deadline = time.monotonic() + 8
-            while True:
-                try:
-                    receipt = json.loads(ready.read_text(encoding='utf-8'))
-                    break
-                except (FileNotFoundError, PermissionError) as error:
-                    if process.poll() is not None or time.monotonic() >= deadline:
-                        log.seek(0)
-                        raise AssertionError(log.read() or 'Relay startup receipt is unavailable.') from error
-                    time.sleep(0.01)
-            if receipt.get('capacity_policy') != 'instance-wait-cap-v1':
-                raise AssertionError('The started relay cannot reload instance capacity settings.')
-            if receipt.get('cleanup_policy') != 'reader-owned-close-v1':
-                raise AssertionError('The relay does not declare request-thread-owned cleanup.')
-            if receipt.get('bad_request_policy') != 'bounded-generic-400-v1':
-                raise AssertionError('The relay does not declare bounded generic HTTP 400 recovery.')
-            if receipt.get('profile_dir') != env['CODEX_HOME'] or not isinstance(receipt.get('log_utc_offset_s'), (int, float)):
-                raise AssertionError('Relay diagnostics receipt lacks instance or clock ownership.')
-            yield receipt['port'], log
-        finally:
-            process.kill()
-            process.wait(timeout=5)
-            log.close()
+        with (path / 'relay.log').open('w+', encoding='utf-8') as log:
+            ready = path / 'ready.json'
+            env = dict(os.environ, CODEX_HOME=str(profile or path / 'profile'))
+            process = subprocess.Popen([sys.executable, '-u', str(RELAY), '--port', '0',
+                '--upstream', fixture.url, '--ready-file', str(ready), '--nonce', 'fixture',
+                '--network-backoff-base', backoff, '--network-backoff-max', backoff, *extra],
+                stdout=log, stderr=log, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
+            try:
+                deadline = time.monotonic() + 8
+                while True:
+                    try:
+                        receipt = json.loads(ready.read_text(encoding='utf-8'))
+                        break
+                    except (FileNotFoundError, PermissionError) as error:
+                        if process.poll() is not None or time.monotonic() >= deadline:
+                            log.seek(0)
+                            raise AssertionError(log.read() or 'Relay startup receipt is unavailable.') from error
+                        time.sleep(0.01)
+                if receipt.get('capacity_policy') != 'passthrough-v1':
+                    raise AssertionError('The started relay must forward model capacity errors.')
+                if receipt.get('cleanup_policy') != 'reader-owned-close-v1':
+                    raise AssertionError('The relay does not declare request-thread-owned cleanup.')
+                if receipt.get('bad_request_policy') != 'bounded-generic-400-v1':
+                    raise AssertionError('The relay does not declare bounded generic HTTP 400 recovery.')
+                if receipt.get('profile_dir') != env['CODEX_HOME'] or not isinstance(receipt.get('log_utc_offset_s'), (int, float)):
+                    raise AssertionError('Relay diagnostics receipt lacks instance or clock ownership.')
+                yield receipt['port'], log
+            finally:
+                process.kill()
+                process.wait(timeout=5)
 
 
-def post(port, body=b'{"input":[]}', headers=None):
-    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=12)
+def post(port, body=b'{"input":[]}', headers=None, *, path="responses", timeout=12):
+    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=timeout)
     try:
-        connection.request('POST', '/backend-api/codex/responses', body, headers or {})
+        connection.request('POST', '/backend-api/codex/' + path, body, headers or {})
         response = connection.getresponse()
         return response.status, dict(response.getheaders()), response.read()
     finally:
@@ -176,6 +174,126 @@ def post(port, body=b'{"input":[]}', headers=None):
 
 
 class RelayTests(unittest.TestCase):
+    def test_relay_start_failure_closes_log_before_temporary_directory_cleanup(self):
+        with mock.patch.object(subprocess, 'Popen', side_effect=FileNotFoundError('relay fixture unavailable')):
+            with self.assertRaisesRegex(FileNotFoundError, 'relay fixture unavailable'):
+                with relay(SimpleNamespace(url='http://127.0.0.1:1')):
+                    self.fail('A relay with no child process cannot be ready')
+
+    def test_image_generation_and_edit_both_survive_32_seconds_once(self):
+        def slow_image(*_):
+            time.sleep(32)
+            return 200, {"Content-Type": "application/json", "x-request-id": "img-fixture"}, b'{"data":[{"b64_json":"AA=="}]}'
+        paths = ("images/generations", "images/edits")
+        with Fixture(slow_image) as fixture, relay(fixture) as (port, log), ThreadPoolExecutor(2) as pool:
+            calls = [pool.submit(post, port, b"private-fixture", path=name, timeout=45) for name in paths]
+            for call in calls:
+                status, _, data = call.result(timeout=45)
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(data)["data"][0]["b64_json"], "AA==")
+            self.assertCountEqual([entry[1] for entry in fixture.requests], ["/v1/" + name for name in paths])
+            log.seek(0)
+            lines = log.read()
+            events = [json.loads(line.split("request_event ", 1)[1]) for line in lines.splitlines() if "request_event " in line]
+            done = [item for item in events if item["state"] == "completed"]
+            self.assertCountEqual([item["op"] for item in done], ["image_generation", "image_edit"])
+            self.assertEqual(len({item["id"] for item in done}), 2)
+            self.assertTrue(all(item["attempt"] == 1 and item["elapsed_s"] >= 31 and item["upstream_id"] == "img-fixture" for item in done))
+            self.assertNotIn("private-fixture", lines)
+
+    def test_image_unknown_timeout_or_5xx_is_not_replayed_and_rejection_is_preserved(self):
+        def image_result(index, _body):
+            if index == 1:
+                return 503, {"X-Request-Id": "up-1"}, b"upstream text"
+            if index == 2:
+                time.sleep(.7)
+                return 200, {}, b"late"
+            return 403, {}, b"forbidden"
+        with Fixture(image_result) as fixture, relay(fixture, extra=("--image-response-timeout", "0.2")) as (port, log):
+            for _ in range(2):
+                status, _, data = post(port, path="images/edits")
+                self.assertEqual(status, 409)
+                self.assertEqual(json.loads(data)["error"]["code"], "image_result_unknown")
+            status, _, data = post(port, path="images/generations")
+            self.assertEqual((status, data), (403, b"forbidden"))
+            self.assertEqual(len(fixture.requests), 3)
+            log.seek(0)
+            events = [json.loads(line.split("request_event ", 1)[1]) for line in log if "request_event " in line]
+            unknown = [item for item in events if item["state"] == "unknown"]
+            self.assertEqual([item.get("status") for item in unknown], [503, None])
+            self.assertEqual(unknown[0]["upstream_id"], "up-1")
+            self.assertEqual(unknown[1]["phase"], "response_headers")
+
+    def test_image_cancellation_while_waiting_stops_single_submission(self):
+        waiting = threading.Event()
+        def wait_image(*_):
+            waiting.wait(4)
+            return 200, {}, b"image"
+        with Fixture(wait_image) as fixture:
+            try:
+                with relay(fixture) as (port, log):
+                    conn = http.client.HTTPConnection("127.0.0.1", port)
+                    conn.request("POST", "/backend-api/codex/images/generations", b"{}")
+                    self.assertTrue(fixture.first.wait(2))
+                    conn.close()
+                    deadline = time.monotonic() + 2
+                    while time.monotonic() < deadline:
+                        if '"state":"cancelled"' in Path(log.name).read_text(encoding="utf-8"):
+                            break
+                        time.sleep(.04)
+                    else:
+                        self.fail("The waiting image request did not stop")
+                    self.assertEqual(len(fixture.requests), 1)
+            finally:
+                waiting.set()
+
+    def test_interrupted_image_body_preserves_known_rejection_or_marks_uncertain_success(self):
+        def broken(index, _):
+            return (403 if index == 1 else 200), {"Transfer-Encoding": "chunked"}, b"20\r\nshort"
+        with Fixture(broken) as fixture, relay(fixture) as (port, _):
+            self.assertEqual(post(port, path="images/edits")[0], 403)
+            status, _, data = post(port, path="images/generations")
+            self.assertEqual(status, 409)
+            self.assertEqual(json.loads(data)["error"]["upstream_status"], 200)
+            self.assertEqual(len(fixture.requests), 2)
+
+    def test_stream_terminal_is_correlated_and_bare_eof_unconfirmed(self):
+        thread = "10000000-0000-4000-8000-000000000001"
+        first = {"type": "response.output_text.delta", "delta": "fixture"}
+        for kind, final in (("response.completed", "completed"), ("response.failed", "failed"),
+                            ("response.incomplete", "incomplete"), (None, "ended")):
+            tail = {"type": kind, "response": {"model": "client-model-echo", "headers": {"OpenAI-Model": "served-fixture"},
+                                               "error": {"code": "fixture_error"}}}
+            data = event_bytes([first] + ([tail] if kind else []))
+            with self.subTest(kind=kind), Fixture(lambda *_: (200, {}, data)) as fixture, relay(fixture) as (port, log):
+                self.assertEqual(post(port, headers={"x-client-request-id": thread})[2], data)
+                log.seek(0)
+                events = [json.loads(line.split("request_event ", 1)[1]) for line in log if "request_event " in line]
+                self.assertEqual(events[-1]["state"], final)
+                self.assertEqual(events[-1]["thread"], thread)
+                if kind:
+                    self.assertEqual(events[-1]["served_model"], "served-fixture")
+                    self.assertEqual(events[-1]["phase"], "stream_read")
+
+    def test_image_cancellation_while_receiving_body_is_prompt(self):
+        with Fixture(lambda *_: (200, {}, (b"first", b"last"))) as fixture, relay(fixture) as (port, log):
+            client = http.client.HTTPConnection("127.0.0.1", port)
+            client.request("POST", "/backend-api/codex/images/edits", b"{}")
+            deadline = time.monotonic() + 2
+            try:
+                while '"phase":"response_body"' not in Path(log.name).read_text() and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertIn('"phase":"response_body"', Path(log.name).read_text())
+                client.close()
+                deadline = time.monotonic() + 2
+                while '"state":"cancelled"' not in Path(log.name).read_text() and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertIn('"state":"cancelled"', Path(log.name).read_text())
+                self.assertEqual(len(fixture.requests), 1)
+            finally:
+                client.close()
+                fixture.release_tail.set()
+
     def test_unexpected_request_shape_still_reaches_upstream_unchanged(self):
         documents = [None, [], {'input': ['private-fixture-text']},
                      {'input': [{'type': ['unexpected']}]},
@@ -320,6 +438,7 @@ class RelayTests(unittest.TestCase):
         spec.loader.exec_module(module)
         handler = object.__new__(module.Handler)
         handler.client_address = ('127.0.0.1', 1234)
+        handler.command, handler.path, handler.headers = "POST", "/responses", {}
         active = threading.Event()
         awakened = threading.Event()
         close_threads = []
@@ -526,26 +645,52 @@ class RelayTests(unittest.TestCase):
             self.assertNotIn(secret, str(logger.call_args_list))
             self.assertIn('"errno": 10054', str(logger.call_args_list))
 
-    def test_more_than_thirty_overloads_are_absorbed(self):
-        failed = event_bytes([overload()])
-        ok = success()
-        with Fixture(lambda number, _: (200, {'Content-Type': 'text/event-stream'}, failed if number <= 40 else ok)) as fixture:
-            with relay(fixture) as (port, _):
-                status, _, body = post(port)
-                self.assertEqual((status, body, len(fixture.requests)), (200, ok, 41))
-                self.assertTrue(all(item[1] == '/v1/responses' for item in fixture.requests))
+    def test_capacity_http_errors_keep_original_status_headers_and_body(self):
+        error = overload()['error']
+        for status, body, path in (
+            (429, json.dumps({'error': error}).encode(), 'responses'),
+            (500, b'{"error":{"type":"server_overloaded"}}', 'responses'),
+            (503, b'{"error":{"message":"Selected model is at capacity."}}', 'responses/compact'),
+            (503, b'Selected model is at capacity.', 'responses'),
+            (504, b'{"error":{"code":"flex_unavailable"}}', 'responses'),
+        ):
+            with self.subTest(status=status, body=body):
+                headers = {'Retry-After': '300', 'x-request-id': 'fixture-capacity'}
+                with Fixture(lambda *_: (status, headers, body)) as fixture, relay(fixture) as (port, _):
+                    actual_status, actual_headers, actual_body = post(port, path=path, timeout=3)
+                    self.assertEqual((actual_status, actual_body, len(fixture.requests)), (status, body, 1))
+                    self.assertEqual(actual_headers['Retry-After'], '300')
+                    self.assertEqual(actual_headers['x-request-id'], 'fixture-capacity')
 
-    def test_http_and_sse_retry_after_are_respected(self):
-        for in_stream in (False, True):
-            with self.subTest(in_stream=in_stream):
-                error = overload()
-                error['error']['headers'] = {'Retry-After': '1'}
-                first = (200, {'Content-Type': 'text/event-stream'}, event_bytes([error])) if in_stream else (
-                    503, {'Retry-After': '1'}, json.dumps({'error': error['error']}).encode())
-                with Fixture(lambda number, _: first if number == 1 else (200, {'Content-Type': 'text/event-stream'}, success())) as fixture:
-                    with relay(fixture) as (port, _):
-                        self.assertEqual(post(port)[0], 200)
-                        self.assertGreaterEqual(fixture.requests[1][0] - fixture.requests[0][0], 0.95)
+    def test_capacity_sse_events_pass_through_once_even_with_old_profile_settings(self):
+        error = {**overload()['error'], 'headers': {'Retry-After': '300'}}
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp)
+            settings = profile / 'assistant-instance/capacity-retry.json'
+            settings.parent.mkdir()
+            settings.write_text('{"max_wait_seconds":0.01}', encoding='utf-8')
+            for failed in ({'type': 'error', 'error': error},
+                           {'type': 'response.error', 'error': error},
+                           {'type': 'response.failed', 'response': {'error': error}}):
+                with self.subTest(kind=failed['type']):
+                    body = event_bytes([{'type': 'response.created'}, failed])
+                    with Fixture(lambda *_: (200, {'Content-Type': 'text/event-stream'}, body)) as fixture:
+                        with relay(fixture, profile=profile) as (port, log):
+                            self.assertEqual(post(port, timeout=3)[::2], (200, body))
+                            self.assertEqual(len(fixture.requests), 1)
+                            log.seek(0)
+                            self.assertNotIn('retry_wait attempt=', log.read())
+
+    def test_capacity_on_model_catalog_get_is_not_a_gateway_retry(self):
+        body = json.dumps({'error': overload()['error']}).encode()
+        with Fixture(None, get_reply=lambda _: (503, body)) as fixture, relay(fixture) as (port, _):
+            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=3)
+            try:
+                conn.request('GET', '/backend-api/codex/models')
+                response = conn.getresponse()
+                self.assertEqual((response.status, response.read(), len(fixture.get_requests)), (503, body, 1))
+            finally:
+                conn.close()
 
     def test_quota_and_auth_errors_pass_through_once(self):
         for status, code in ((429, 'insufficient_quota'), (401, 'invalid_api_key'), (429, 'rate_limit_exceeded')):
@@ -556,67 +701,7 @@ class RelayTests(unittest.TestCase):
                         actual_status, _, actual_body = post(port)
                         self.assertEqual((actual_status, actual_body, len(fixture.requests)), (status, body, 1))
 
-    def test_instance_capacity_cap_applies_to_http_and_sse_overloads(self):
-        with tempfile.TemporaryDirectory(prefix='seer-capacity-policy-') as tmp:
-            profile = Path(tmp)
-            settings = profile / 'assistant-instance/capacity-retry.json'
-            settings.parent.mkdir()
-            settings.write_text('{"max_wait_seconds":0.15}', encoding='utf-8')
-            for in_stream in (False, True):
-                with self.subTest(in_stream=in_stream):
-                    error = overload()
-                    error['error']['headers'] = {'Retry-After': '300'}
-                    first = (200, {'Content-Type': 'text/event-stream'}, event_bytes([error])) if in_stream else (
-                        503, {'Retry-After': '300'}, json.dumps({'error': error['error']}).encode())
-                    with Fixture(lambda number, _: first if number == 1 else (200, {}, success())) as fixture:
-                        with relay(fixture, profile=profile) as (port, log):
-                            self.assertEqual(post(port)[2], success())
-                            elapsed = fixture.requests[1][0] - fixture.requests[0][0]
-                            self.assertGreaterEqual(elapsed, 0.14)
-                            self.assertLess(elapsed, 2)
-                            self.assertEqual(len(fixture.requests), 2)
-                            self.assertIn('delay_s=0.150 uncapped_delay_s=300.000', Path(log.name).read_text())
-
-    def test_capacity_settings_reload_preserves_waiting_request_and_active_stream(self):
-        counts = {}
-        first = event_bytes([{'type': 'response.reasoning_summary_text.delta', 'delta': 'fixture'}])
-        def reply(_, body):
-            counts[body] = counts.get(body, 0) + 1
-            if body == b'stream':
-                return 200, {}, (first, success())
-            return 200, {}, event_bytes([dict(overload(), error=dict(overload()['error'],
-                headers={'Retry-After': '300'}))]) if counts[body] == 1 else success()
-        with tempfile.TemporaryDirectory(prefix='seer-live-policy-') as tmp:
-            profile = Path(tmp)
-            settings = profile / 'assistant-instance/capacity-retry.json'
-            settings.parent.mkdir()
-            settings.write_text('{"max_wait_seconds":60}', encoding='utf-8')
-            with Fixture(reply) as fixture, relay(fixture, profile=profile) as (port, log):
-                with ThreadPoolExecutor(max_workers=2) as pool:
-                    try:
-                        stream = pool.submit(post, port, b'stream')
-                        deadline = time.monotonic() + 2
-                        while 'ok, streaming' not in Path(log.name).read_text():
-                            self.assertLess(time.monotonic(), deadline)
-                            time.sleep(0.01)
-                        waiting = pool.submit(post, port, b'waiting')
-                        deadline = time.monotonic() + 2
-                        while 'delay_s=60.000' not in Path(log.name).read_text():
-                            self.assertLess(time.monotonic(), deadline)
-                            time.sleep(0.01)
-                        pending = settings.with_suffix('.pending')
-                        pending.write_text('{"max_wait_seconds":0.15}', encoding='utf-8')
-                        os.replace(pending, settings)
-                        self.assertEqual(waiting.result(timeout=2)[2], success())
-                        self.assertFalse(stream.done())
-                        fixture.release_tail.set()
-                        self.assertEqual(stream.result(timeout=2)[2], first + success())
-                        self.assertEqual(counts, {b'stream': 1, b'waiting': 2})
-                        self.assertIn('retry_wait_updated', Path(log.name).read_text())
-                    finally:
-                        fixture.release_tail.set()
-
-    def test_capacity_cap_keeps_network_retry_after_and_rate_limits(self):
+    def test_legacy_capacity_settings_do_not_change_network_retry_after_or_rate_limits(self):
         with tempfile.TemporaryDirectory(prefix='seer-policy-boundaries-') as tmp:
             profile = Path(tmp)
             settings = profile / 'assistant-instance/capacity-retry.json'
@@ -634,28 +719,6 @@ class RelayTests(unittest.TestCase):
                         with relay(fixture, profile=profile) as (port, _):
                             self.assertEqual(post(port)[::2], (429, body))
                             self.assertEqual(len(fixture.requests), 1)
-
-    def test_capacity_settings_are_profile_scoped_and_invalid_settings_preserve_default(self):
-        spec = importlib.util.spec_from_file_location('capacity_policy_module', RELAY)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        with tempfile.TemporaryDirectory(prefix='seer-policy-profiles-') as tmp:
-            codex, codex1 = Path(tmp) / '.codex', Path(tmp) / '.codex1'
-            settings = codex1 / 'assistant-instance/capacity-retry.json'
-            settings.parent.mkdir(parents=True)
-            settings.write_text('{"max_wait_seconds":60}', encoding='utf-8')
-            with mock.patch.dict(os.environ, CODEX_HOME=str(codex1)):
-                self.assertEqual(module.capacity_wait_limit(), 60)
-            with mock.patch.dict(os.environ, CODEX_HOME=str(codex)):
-                self.assertIsNone(module.capacity_wait_limit())
-            for value in (0, -1, True, '60', float('inf'), None):
-                with self.subTest(value=value), mock.patch.dict(os.environ, CODEX_HOME=str(codex1)):
-                    settings.write_text(json.dumps({'max_wait_seconds': value}), encoding='utf-8')
-                    self.assertIsNone(module.capacity_wait_limit())
-            for text in ('{broken', '[]'):
-                with self.subTest(text=text), mock.patch.dict(os.environ, CODEX_HOME=str(codex1)):
-                    settings.write_text(text, encoding='utf-8')
-                    self.assertIsNone(module.capacity_wait_limit())
 
     def test_committed_tool_or_reasoning_stream_is_not_replayed(self):
         for kind in ('response.function_call_arguments.delta', 'response.reasoning_summary_text.delta'):
@@ -683,7 +746,7 @@ class RelayTests(unittest.TestCase):
                 self.assertNotIn('"text": "OK"', text)
 
     def test_cancellation_stops_waiting_and_new_attempts(self):
-        with Fixture(lambda *_: (200, {'Content-Type': 'text/event-stream'}, event_bytes([overload()]))) as fixture:
+        with Fixture(lambda *_: (503, {}, b'bad gateway')) as fixture:
             with relay(fixture, backoff='60') as (port, log):
                 client = socket.create_connection(('127.0.0.1', port))
                 client.sendall(b'POST /responses HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}')
@@ -706,7 +769,7 @@ class RelayTests(unittest.TestCase):
 
 
 class BackendClient:
-    def __init__(self, home, upstream, *, profile_name='profile', network_contract=False, legacy_provider=None, shell_test=False):
+    def __init__(self, home, upstream, *, profile_name='profile', network_contract=False, legacy_provider=None, shell_test=False, use_relay=True):
         self.messages = []
         self.tool_calls = []
         self.tool_finished = threading.Event()
@@ -719,7 +782,7 @@ class BackendClient:
         env.update(USERPROFILE=str(home), HOME=str(home), APPDATA=str(home), LOCALAPPDATA=str(home),
             CODEX_HOME=str(self.profile), CODEX_SQLITE_HOME=str(self.profile),
             CODEX_API_KEY='fixture-only', OPENAI_API_KEY='fixture-only', NO_PROXY='127.0.0.1,localhost',
-            CODEX_CAPACITY_RETRY='1', CODEX_TIMEZONE='America/Los_Angeles', TZ='America/Los_Angeles',
+            CODEX_TIMEZONE='America/Los_Angeles', TZ='America/Los_Angeles',
             CODEX_ASSISTANT_REAL_CLI=str(CLI), CODEX_ASSISTANT_ROOT=str(ROOT),
             CODEX_ASSISTANT_TEST_UPSTREAM=upstream)
         self.profile.mkdir()
@@ -751,8 +814,11 @@ CODEX_HOME = "wrong-profile"
             restore_profile(self.profile)
         (home / 'work').mkdir()
         self.errors = (home / 'backend.stderr.log').open('w+', encoding='utf-8')
-        self.process = subprocess.Popen([str(WRAPPER), 'app-server', '--listen', 'stdio://',
-            '-c', 'features.plugins=false', '-c', 'features.code_mode=false'], env=env,
+        args = [str(WRAPPER if use_relay else CLI), 'app-server', '--listen', 'stdio://',
+                '-c', 'features.plugins=false', '-c', 'features.code_mode=false']
+        if not use_relay:
+            args += ['-c', f'openai_base_url="{upstream}"']
+        self.process = subprocess.Popen(args, env=env,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors,
             text=True, encoding='utf-8', creationflags=subprocess.CREATE_NO_WINDOW)
 
@@ -862,31 +928,35 @@ CODEX_HOME = "wrong-profile"
 
 
 class IntegrationTests(unittest.TestCase):
-    def test_capacity_wait_cap_uses_real_backend_profile(self):
-        error = overload()
-        error['error']['headers'] = {'Retry-After': '300'}
-        with Fixture(lambda number, _: (200, {'Content-Type': 'text/event-stream'},
-                event_bytes([error]) if number == 1 else success())) as fixture:
-            with tempfile.TemporaryDirectory(prefix='seer-profile-cap-') as tmp:
-                client = BackendClient(Path(tmp), fixture.url, profile_name='.codex1')
-                try:
-                    settings = client.profile / 'assistant-instance/capacity-retry.json'
-                    settings.parent.mkdir()
-                    settings.write_text('{"max_wait_seconds":0.15}', encoding='utf-8')
-                    client.start()
-                    self.assertEqual(client.completed()['status'], 'completed')
-                    self.assertEqual(len(fixture.requests), 2)
-                    self.assertGreaterEqual(fixture.requests[1][0] - fixture.requests[0][0], 0.14)
-                    self.assertLess(fixture.requests[1][0] - fixture.requests[0][0], 2)
-                    sessions = client.relay_sessions()
-                    self.assertEqual(len(sessions), 1)
-                    session, receipt = sessions[0]
-                    self.assertEqual(receipt['capacity_policy'], 'instance-wait-cap-v1')
-                    text = (session / 'relay.log').read_text(encoding='utf-8')
-                    self.assertIn('delay_s=0.150 uncapped_delay_s=300.000', text)
-                    client.assert_quiet()
-                finally:
-                    client.close()
+    def test_capacity_error_reaches_the_real_app_server(self):
+        body = event_bytes([{'type': 'response.failed', 'response': {'error': {
+            'code': 'server_overloaded', 'message': 'Selected model is at capacity.'}}}])
+        counts = []
+        for use_relay in (False, True):
+            with Fixture(lambda *_: (200, {'Content-Type': 'text/event-stream'}, body)) as fixture:
+                with tempfile.TemporaryDirectory(prefix='seer-backend-capacity-') as tmp:
+                    client = BackendClient(Path(tmp), fixture.url, use_relay=use_relay)
+                    try:
+                        client.start()
+                        result = client.completed()
+                        self.assertEqual(result['status'], 'failed', result)
+                        self.assertIn('capacity', json.dumps(result).lower())
+                        counts.append(len(fixture.requests))
+                        if use_relay:
+                            [(session, receipt)] = client.relay_sessions()
+                            self.assertEqual(receipt['capacity_policy'], 'passthrough-v1')
+                            log = (session / 'relay.log').read_text(encoding='utf-8')
+                            self.assertNotIn('retry_wait attempt=', log)
+                            events = [json.loads(line.partition('request_event ')[2]) for line in log.splitlines()
+                                      if 'request_event ' in line]
+                            attempts = [(e['id'], e['attempt']) for e in events
+                                        if e['op'] == 'response' and e['state'] == 'failed']
+                            self.assertEqual(len(set(attempts)), counts[-1])
+                            self.assertTrue(all(n == 1 for _, n in attempts))
+                    finally:
+                        client.close()
+        self.assertGreater(counts[0], 0)
+        self.assertEqual(counts[0], counts[1], 'The relay changed native capacity retry behavior.')
 
     def test_both_profiles_recover_from_connection_and_gateway_failures_in_parallel(self):
         def run(profile_name):
@@ -1016,8 +1086,8 @@ class IntegrationTests(unittest.TestCase):
                             kernel.TerminateProcess(handle, 0)
                             kernel.CloseHandle(handle)
 
-    def test_completed_tool_is_retained_across_capacity_and_network_retry(self):
-        for after_commit, fault in ((False, 'capacity'), (True, 'capacity'), (False, 'network'), (True, 'network'),
+    def test_completed_tool_is_retained_across_network_retry(self):
+        for after_commit, fault in ((False, 'network'), (True, 'network'),
                                     (False, 'generic_bad_request')):
             with self.subTest(after_commit=after_commit, fault=fault):
                 def reply(number, data):
@@ -1027,8 +1097,7 @@ class IntegrationTests(unittest.TestCase):
                         events = [{'type': 'response.created', 'response': {'id': 'resp_plan'}},
                                   {'type': 'response.output_item.done', 'item': item}]
                         if after_commit:
-                            tail = {'type': 'response.failed', 'response': {'error': overload()['error']}}
-                            body = (event_bytes(events), event_bytes([tail]) if fault == 'capacity' else b': upstream eof\n\n')
+                            body = (event_bytes(events), b': upstream eof\n\n')
                         else:
                             events.append({'type': 'response.completed', 'response': {'id': 'resp_plan',
                                            'usage': {'input_tokens': 0, 'output_tokens': 0, 'total_tokens': 0}}})
@@ -1037,9 +1106,7 @@ class IntegrationTests(unittest.TestCase):
                     if not after_commit and number < 4:
                         if fault == 'generic_bad_request':
                             return 400, {'Content-Type': 'application/json'}, b'{"detail":"Bad Request"}'
-                        if fault == 'network':
-                            return None
-                        return 200, {'Content-Type': 'text/event-stream'}, event_bytes([overload()])
+                        return None
                     return 200, {'Content-Type': 'text/event-stream'}, success()
 
                 with Fixture(reply) as fixture:
@@ -1063,40 +1130,6 @@ class IntegrationTests(unittest.TestCase):
                                 client.assert_quiet()
                         finally:
                             client.close()
-
-    def test_real_app_server_absorbs_overloads(self):
-        with Fixture(lambda number, _: (200, {'Content-Type': 'text/event-stream'},
-                event_bytes([overload()]) if number <= 35 else success())) as fixture:
-            with tempfile.TemporaryDirectory(prefix='seer-backend-test-') as tmp:
-                client = BackendClient(Path(tmp), fixture.url)
-                try:
-                    client.start()
-                    result = client.completed()
-                    self.assertEqual(result['status'], 'completed', result)
-                    self.assertEqual(len(fixture.requests), 36)
-                    client.assert_quiet()
-                finally:
-                    client.close()
-
-    def test_real_app_server_interrupt_stops_capacity_retries(self):
-        with Fixture(lambda *_: (200, {'Content-Type': 'text/event-stream'}, event_bytes([overload()]))) as fixture:
-            with tempfile.TemporaryDirectory(prefix='seer-stop-test-') as tmp:
-                client = BackendClient(Path(tmp), fixture.url)
-                try:
-                    turn_id = client.start()
-                    self.assertTrue(fixture.first.wait(5))
-                    started = time.monotonic()
-                    client.call('turn/interrupt', {'threadId': client.thread_id, 'turnId': turn_id})
-                    result = client.completed()
-                    self.assertEqual(result['status'], 'interrupted', result)
-                    self.assertLess(time.monotonic() - started, 2)
-                    time.sleep(0.3)
-                    count = len(fixture.requests)
-                    time.sleep(0.3)
-                    self.assertEqual(len(fixture.requests), count)
-                    client.assert_quiet()
-                finally:
-                    client.close()
 
 
 if __name__ == '__main__':

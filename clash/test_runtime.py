@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest.mock import patch
 import uuid
 
 import psutil
@@ -17,6 +18,7 @@ import yaml
 
 import catalog
 import runtime
+from clash import catalog as shared_catalog
 
 
 TEST_ROOT = Path(__file__).resolve().parents[1] / ".runtime" / "clash-tests"
@@ -84,6 +86,26 @@ class EnvironmentTests(unittest.TestCase):
         for secret in ["fixture-secret-never-persisted", self.ea["uuid"], "fixture-controller-secret"]:
             self.assertNotIn(secret, text)
         self.assertEqual(catalog.find_node(catalog.get_preset("ea-us"), self.source)["type"], "vless")
+
+    def test_shared_router_uses_private_stable_or_selected_verge_alpha(self):
+        stable = self.directory / "verge-mihomo.exe"
+        alpha = self.directory / "verge-mihomo-alpha.exe"
+        local = self.directory / "SeerCodexAssistant" / "mihomo" / "mihomo.exe"
+        local.parent.mkdir(parents=True)
+        settings = self.source / "verge.yaml"
+        with patch.dict(os.environ, {"LOCALAPPDATA": str(self.directory)}), \
+                patch.object(shared_catalog, "clash_root", return_value=self.source), \
+                patch.object(shared_catalog, "installed_engine_path", side_effect={
+                    "verge-mihomo": stable, "verge-mihomo-alpha": alpha,
+                }.__getitem__):
+            self.assertEqual(shared_catalog.engine_path(), stable)
+            local.touch()
+            self.write(settings, {"clash_core": "verge-mihomo"})
+            self.assertEqual(shared_catalog.engine_path(), local)
+            self.write(settings, {"clash_core": "verge-mihomo-alpha"})
+            self.assertEqual(shared_catalog.engine_path(), alpha)
+            self.write(settings, {"clash_core": "unknown"})
+            self.assertEqual(shared_catalog.engine_path(), local)
 
     def test_private_core_uses_shared_rules_without_inheriting_global_control(self):
         config = catalog.engine_config(self.us, 45678)

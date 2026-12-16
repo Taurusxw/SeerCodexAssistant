@@ -156,6 +156,26 @@ class RoutingTests(unittest.TestCase):
                                "http://" + host + ":" + str(port) + "/routing"],
                               env=env, capture_output=True, timeout=6)
 
+    def test_geoip_source_keeps_custom_directory_and_falls_back_to_verge(self):
+        fixture = self.directory / "geoip-selection"
+        default = fixture / "verge"
+        custom = fixture / "custom"
+        session = fixture / "session"
+        local = fixture / "SeerCodexAssistant" / "mihomo" / "Country.mmdb"
+        local.parent.mkdir(parents=True)
+        for folder in (default, custom, session):
+            folder.mkdir()
+        (default / local.name).write_bytes(b"verge")
+        (custom / local.name).write_bytes(b"custom")
+        with patch.dict(os.environ, {"LOCALAPPDATA": str(fixture)}), \
+                patch.object(catalog, "clash_root", return_value=default):
+            self.assertEqual(routing.geoip_source(default), default / local.name)
+            local.write_bytes(b"assistant")
+            self.assertEqual(providers._routing_inputs(default)[0][-1], local)
+            routing.stage_geoip(default, session)
+            self.assertEqual((session / local.name).read_bytes(), b"assistant")
+            self.assertEqual(routing.geoip_source(custom), custom / local.name)
+
     def test_http_and_socks_keep_local_traffic_off_selected_node(self):
         before = len(self.socks.destinations)
         for via_socks in [False, True]:

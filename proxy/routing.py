@@ -5,8 +5,11 @@ import copy
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
+
+from clash import catalog
 
 
 POLICY_PATH = Path(__file__).with_name("routing-rules.json")
@@ -43,12 +46,22 @@ def load_policy(path: Path = POLICY_PATH) -> Policy:
     return Policy(value["version"], tuple(rules), hashlib.sha256(raw).hexdigest())
 
 
-def stage_geoip(source_root: Path, session: Path) -> None:
-    """Reuse the installed public country database; never download it per session."""
+def geoip_source(source_root: Path) -> Path:
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        local_source = Path(local_app_data) / "SeerCodexAssistant" / "mihomo" / "Country.mmdb"
+        if local_source.is_file() and source_root.resolve() == catalog.clash_root().resolve():
+            return local_source
     source = source_root / "Country.mmdb"
     if not source.is_file():
         raise ValueError("未找到 Clash 的 Country.mmdb，无法核对国内 IP 分流。请在 Clash Verge 更新地理数据库。")
-    shutil.copyfile(source, session / "Country.mmdb")
+    return source
+
+
+def stage_geoip(source_root: Path, session: Path) -> None:
+    """Reuse the installed public country database; never download it per session."""
+    source = geoip_source(source_root)
+    shutil.copyfile(source, session / source.name)
 
 
 def engine_config(node: dict, port: int, policy: Policy | None = None) -> dict:

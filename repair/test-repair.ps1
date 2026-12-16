@@ -1,7 +1,11 @@
 ﻿$ErrorActionPreference='Stop'
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'launcher-core.ps1')
+. (Join-Path $PSScriptRoot 'status.ps1')
+if(('CodexRepair.Sqlite' -as [type]) -or (Get-Command Invoke-Codex1Repair -ErrorAction SilentlyContinue)){
+    throw 'Refreshing repair status loaded SQLite helpers or modifying operations.'
+}
 . (Join-Path $PSScriptRoot 'core.ps1')
-function Get-CodexSandboxOwnership {$null}
+function Get-CodexSandboxOwnership {if($script:registeredProfile){[pscustomobject]@{ProfileDir=$script:registeredProfile}}}
 $script:checks=0
 function Assert-Repair([bool]$Condition,[string]$Message){if(-not $Condition){throw $Message};$script:checks++}
 $fixtureParent=Join-Path $PSScriptRoot '.test-fixtures'
@@ -33,22 +37,26 @@ try{
     [void][IO.Directory]::CreateDirectory((Join-Path $script:resources 'cua_node\bin'))
     [void][IO.Directory]::CreateDirectory((Join-Path $script:resources 'cua_node\dependencies'))
     foreach($name in @('codex.exe','codex-code-mode-host.exe','codex-windows-sandbox-setup.exe','codex-command-runner.exe','rg.exe','cua_node\manifest.json','cua_node\bin\node.exe','cua_node\bin\node_repl.exe','cua_node\dependencies\nested.js')){[IO.File]::WriteAllText((Join-Path $script:resources $name),('fixture-'+$name))}
-    $script:packageName='fixture-package';$script:switchDuringVersion=$false
+    $script:packageName='fixture-package';$script:switchDuringVersion=$false;$script:versionReads=0
     function Get-CodexDesktopPackage {[pscustomobject]@{InstallLocation=(Split-Path (Split-Path $script:resources));Version='fixture';PackageFullName=$script:packageName}}
     $script:resolverChanged=$false
     $script:resolverReads=0
-    function Get-CodexResolverContract {
-        param($Resources)
+    function Get-Codex1SharedRuntimeContract {
+        param($Package)
         $script:resolverReads++
         if($script:resolverChanged){throw '模拟桌面加载规则变化。'}
-        [pscustomobject]@{CliNames=@('codex.exe','codex-code-mode-host.exe','codex-windows-sandbox-setup.exe','codex-command-runner.exe')}
+        [pscustomobject]@{Resources=(Join-Path $Package.InstallLocation 'app\resources');CliNames=@('codex.exe','codex-code-mode-host.exe','codex-windows-sandbox-setup.exe','codex-command-runner.exe')}
     }
     $script:fakeProject=Join-Path $fixture 'assistant-project'
-    foreach($relative in @('adapter','upstream','standalone-helper\target\release\node-runtime-v4','standalone-helper\target\release\capacity-runtime-v1','standalone-helper\node_modules\undici','standalone-helper\node_modules\socks','third_party\codex-overload-fix\relay','strict-network\.venv')){[void][IO.Directory]::CreateDirectory((Join-Path $script:fakeProject $relative))}
-    foreach($relative in @('adapter\timezone-adapter.patch','standalone-helper\package-helper.exe','standalone-helper\target\release\node-runtime-v4\codex-node-repl-zone.exe','standalone-helper\target\release\node-runtime-v4\node-repl-proxy.cjs','standalone-helper\target\release\capacity-runtime-v1\codex-overload-backend.exe','standalone-helper\node_modules\undici\package.json','standalone-helper\node_modules\socks\package.json','third_party\codex-overload-fix\relay\relay.py','strict-network\.venv\pyvenv.cfg')){[IO.File]::WriteAllText((Join-Path $script:fakeProject $relative),'fixture-valid-component')}
+    foreach($relative in @('adapter','upstream','standalone-helper\target\release\node-runtime-v4','standalone-helper\target\release\relay-runtime-v2','standalone-helper\node_modules\undici','standalone-helper\node_modules\socks','standalone-helper\node_modules\socks-proxy-agent','third_party\codex-overload-fix\relay','strict-network\.venv')){[void][IO.Directory]::CreateDirectory((Join-Path $script:fakeProject $relative))}
+    foreach($relative in @('adapter\timezone-adapter.patch','standalone-helper\package-helper.exe','standalone-helper\target\release\node-runtime-v4\codex-node-repl-zone.exe','standalone-helper\target\release\node-runtime-v4\node-repl-proxy.cjs','standalone-helper\target\release\relay-runtime-v2\codex-overload-backend.exe','standalone-helper\node_modules\undici\package.json','standalone-helper\node_modules\socks\package.json','standalone-helper\node_modules\socks-proxy-agent\package.json','third_party\codex-overload-fix\relay\relay.py','strict-network\.venv\pyvenv.cfg')){[IO.File]::WriteAllText((Join-Path $script:fakeProject $relative),'fixture-valid-component')}
     function Get-Codex1RepairProjectRoot {$script:fakeProject}
+    foreach($variant in 'timezone-world-state-0.171.0-alpha.13.2.patch','relay-provider.patch'){
+        [IO.File]::WriteAllText((Join-Path $script:fakeProject ('adapter\'+$variant)),'fixture patch')
+    }
     function Get-CodexInstalledVersion {
         param($Package=(Get-CodexDesktopPackage))
+        $script:versionReads++
         if($script:switchDuringVersion){$script:packageName='fixture-update'}
         [pscustomobject]@{Version='9.9.9';Package=$Package}
     }
@@ -56,19 +64,23 @@ try{
     $script:helperFails=$false
     function Get-CodexPackageHelper {if($script:helperFails){throw '模拟活动启动助手校验失败。'};Join-Path $script:fakeProject 'standalone-helper\package-helper.exe'}
     $fakeBuilder=@'
-param([string]$Version,[string]$TimeZone,[string]$CacheRoot,[string]$SourceRoot,[switch]$Force,[switch]$CacheOnly,[string[]]$SeedCacheRoots,[switch]$ReplaceInvalidCache)
+param([string]$Version,[string]$TimeZone,[string]$CacheRoot,[string]$SourceRoot,[switch]$Force,[switch]$CacheOnly,[string[]]$SeedCacheRoots,[switch]$ReplaceInvalidCache,[string]$SandboxProfileDir)
+[IO.File]::AppendAllText((Join-Path $PSScriptRoot 'builder-calls.txt'),"$CacheOnly $CacheRoot`n")
 if($CacheOnly){
     if($Force -or $SeedCacheRoots -notcontains (Join-Path $env:USERPROFILE '.codex1\adapters') -or -not $ReplaceInvalidCache){throw 'Invalid cache reuse contract'}
+    if($SandboxProfileDir -and (Test-Path -LiteralPath (Join-Path $SourceRoot 'cached-with-bad-identity'))){return [pscustomobject]@{Status='cached'}}
     throw [Management.Automation.ItemNotFoundException]::new('Fixture has no matching seed.')
 }
 if(-not $Force -or $TimeZone -ne 'UTC' -or $Version -ne '9.9.9'){throw 'Invalid rebuild contract'}
+[IO.File]::WriteAllText((Join-Path $SourceRoot 'last-build-proxy'), [string]$env:CARGO_HTTP_PROXY)
 $fail=Test-Path -LiteralPath (Join-Path $SourceRoot 'fail-rebuild')
 $patch=Join-Path $PSScriptRoot 'timezone-adapter.patch'
-$key=$Version+'-p'+(Get-FileHash -LiteralPath $patch).Hash.Substring(0,12).ToLowerInvariant()
-$root=Join-Path $CacheRoot $key
+$identity=Get-CodexAdapterBuildIdentity -Version $Version -PatchPath $patch -SandboxProfileDir $SandboxProfileDir
+$root=Join-Path $CacheRoot $identity.AdapterKey
 [void][IO.Directory]::CreateDirectory((Join-Path $root 'bin'))
 foreach($name in @('codex.exe','codex-code-mode-host.exe','codex-windows-sandbox-setup.exe','codex-command-runner.exe')){[IO.File]::WriteAllText((Join-Path $root ('bin\'+$name)),$(if($fail){'unverified-'+$name}else{'rebuilt-'+$name}))}
-$manifest=[ordered]@{schema=1;version=$Version;version_line=('codex-cli '+$Version);timezone_support='CODEX_TIMEZONE';capacity_retry_support='CODEX_CAPACITY_RETRY';patch_sha256=(Get-FileHash -LiteralPath $patch).Hash;file_sha256=@{}}
+$manifest=[ordered]@{schema=1;version=$Version;version_line=('codex-cli '+$Version);timezone_support='CODEX_TIMEZONE';patch_sha256=$identity.PatchSha256;file_sha256=@{};sandbox_profile=$identity.SandboxProfile;sandbox_namespace=$identity.SandboxNamespace}
+if(Test-Path -LiteralPath (Join-Path $SourceRoot 'bad-build-receipt')){$manifest.sandbox_namespace='wrong'}
 $programs=[ordered]@{cli_path='codex.exe';code_mode_host_path='codex-code-mode-host.exe';windows_sandbox_setup_path='codex-windows-sandbox-setup.exe';command_runner_path='codex-command-runner.exe'}
 foreach($field in $programs.Keys){$name=$programs[$field];$path=Join-Path $root ('bin\'+$name);$manifest[$field]=$path;$manifest.file_sha256[$name]=(Get-FileHash -LiteralPath $path).Hash}
 [IO.File]::WriteAllText((Join-Path $root 'adapter.json'),$(if($fail){'unverified-manifest'}else{$manifest|ConvertTo-Json -Depth 5}))
@@ -77,12 +89,62 @@ if($fail){throw '模拟后台验收失败。'}
 '@
     [IO.File]::WriteAllText((Join-Path $script:fakeProject 'adapter\build-adapter.ps1'),$fakeBuilder,(New-Object Text.UTF8Encoding($true)))
     $script:running=$true;$script:ready=$true;$script:sandboxCalls=@();$script:networkCalls=@()
+    $script:buildRouteStarts=0;$script:buildRouteStops=0
+    function New-Codex1Environment {
+        param($EnvironmentId,$ProfileDir)
+        if($EnvironmentId -ne 'fixture-line' -or $ProfileDir -ne $profile){throw 'Wrong build route or profile.'}
+        $script:buildRouteStarts++
+        [pscustomobject]@{SessionId='build-fixture';Port=45124}
+    }
+    function Stop-Codex1Environment {
+        param($SessionId,$ProfileDir)
+        if($SessionId -ne 'build-fixture' -or $ProfileDir -ne $profile){throw 'Wrong build route cleanup.'}
+        $script:buildRouteStops++
+    }
     $script:allowedProfiles=@($profile)
-    function Get-Codex1LifecycleStatus {param($ProfileDir) if($ProfileDir -notin $script:allowedProfiles){throw 'Wrong lifecycle target'};[pscustomobject]@{Running=$script:running;ProcessCount=0}}
+    function Get-Codex1LifecycleStatus {param($ProfileDir,$ProcessSnapshot) if($ProfileDir -notin $script:allowedProfiles){throw 'Wrong lifecycle target'};[pscustomobject]@{Running=$script:running;ProcessCount=0}}
+    function Get-Codex1ProcessSnapshot {@($script:fixtureSnapshot)}
     function Get-Codex1InstanceLayout {param($ProfileDir) [pscustomobject]@{Ready=$script:ready}}
-    function Repair-CodexSandbox {param($CliPath,$ConfigRoot,$StateRoot,$RunRoot) $script:sandboxCalls+=@{ConfigRoot=$ConfigRoot;StateRoot=$StateRoot;RunRoot=$RunRoot};Add-RepairResult 'Windows 沙盒' fixed '模拟沙盒修复完成。'}
-    function Test-Codex1Environment {param($EnvironmentId,$ProfileDir) $script:networkCalls+=[pscustomobject]@{EnvironmentId=$EnvironmentId;ProfileDir=$ProfileDir};[pscustomobject]@{Status='validated';GeoIp='192.0.2.10';TimeZone='America/Los_Angeles'}}
+    function Repair-CodexSandbox {param($CliPath,$ConfigRoot,$StateRoot,$RunRoot,$Adapter) $script:sandboxCalls+=@{ConfigRoot=$ConfigRoot;StateRoot=$StateRoot;RunRoot=$RunRoot;Adapter=$Adapter};Add-RepairResult 'Windows 沙盒' fixed '模拟沙盒修复完成。'}
+    function Test-Codex1Environment {
+        param($EnvironmentId,$ProfileDir)
+        $script:networkCalls+=[pscustomobject]@{EnvironmentId=$EnvironmentId;ProfileDir=$ProfileDir}
+        if($script:fixtureTransportProbe){return $script:fixtureTransportProbe}
+        [pscustomobject]@{Status='validated';GeoIp='192.0.2.10';TimeZone='America/Los_Angeles'}
+    }
     function Test-Codex1ResourceUse {param($ConfigRoot);Add-RepairResult '后台占用' ok '模拟当前实例资源检查。'}
+    $sharedNode=Join-Path (Split-Path $shared) 'runtimes\cua_node'
+    $fixtures=@(
+        [pscustomobject]@{Name='ChatGPT.exe';ExecutablePath=$null;ProcessId=1}
+        [pscustomobject]@{Name='codex.exe';ExecutablePath=$null;ProcessId=2}
+        [pscustomobject]@{Name='codex.exe';ExecutablePath=(Join-Path $shared 'cache\codex.exe');ProcessId=3}
+        [pscustomobject]@{Name='codex.exe';ExecutablePath='C:\fixture\adapters\v1\codex.exe';ProcessId=4}
+        [pscustomobject]@{Name='codex.exe';ExecutablePath='C:\Program Files\WindowsApps\OpenAI.Codex_1.2.3.4_x64__test\app\resources\codex.exe';ProcessId=5}
+        [pscustomobject]@{Name='codex.exe';ExecutablePath='C:\fixture\package\codex.exe';ProcessId=6}
+        [pscustomobject]@{Name='unrelated.exe';ExecutablePath=$null;ProcessId=7}
+        [pscustomobject]@{Name='codex-code-mode-host.exe';ExecutablePath=(Join-Path $shared 'cache\codex-code-mode-host.exe');ProcessId=8}
+        [pscustomobject]@{Name='node.exe';ExecutablePath=('\\?\'+(Join-Path $sharedNode 'cache\bin\node.exe'));ProcessId=9}
+        [pscustomobject]@{Name='rg.exe';ExecutablePath=(Join-Path $shared 'cache\rg.exe');ProcessId=10}
+        [pscustomobject]@{Name='node.exe';ExecutablePath=(Join-Path ($sharedNode+'-other') 'cache\bin\node.exe');ProcessId=11}
+        [pscustomobject]@{Name='rg.exe';ExecutablePath=(Join-Path ($shared+'-other') 'rg.exe');ProcessId=12}
+        [pscustomobject]@{Name='node.exe';ExecutablePath='C:\Program Files\nodejs\node.exe';ProcessId=13}
+    )
+    Assert-Repair (((Get-CodexSharedRuntimeUsers -ProcessSnapshot $fixtures).ProcessId -join ',') -eq '1,2,3,4,5,8,9,10' -and
+        -not @(Get-CodexSharedRuntimeUsers -ProcessSnapshot @()).Count) 'Shared repair missed an active or uninspectable consumer, or re-queried an empty snapshot.'
+    $enhancedFiles=@('standalone-helper\target\release\node-runtime-v4\codex-node-repl-zone.exe','standalone-helper\target\release\relay-runtime-v2\codex-overload-backend.exe')
+    foreach($relative in $enhancedFiles){[IO.File]::Delete((Join-Path $script:fakeProject $relative))}
+    try{
+        $script:RepairResults=New-Object 'System.Collections.Generic.List[object]'
+        Test-Codex1LaunchComponents
+        Assert-Repair (@($script:RepairResults|Where-Object {$_.State -eq 'skipped' -and $_.Name -in @('Node 时区包装器','请求中转组件')}).Count -eq 2) 'Basic launch required optional enhanced components.'
+        $script:RepairResults.Clear()
+        $script:helperFails=$true
+        Test-Codex1LaunchComponents -CheckEnhanced
+        Assert-Repair (@($script:RepairResults|Where-Object State -eq 'attention').Count -eq 3) 'An explicit enhanced check missed an unavailable component or package helper.'
+    }finally{
+        $script:helperFails=$false
+        foreach($relative in $enhancedFiles){[IO.File]::WriteAllText((Join-Path $script:fakeProject $relative),'fixture-valid-component')}
+    }
     $script:sharedInUse=$false
     function Get-CodexSharedRuntimeUsers {if($script:sharedInUse){[pscustomobject]@{Name='ChatGPT.exe'}}}
     $script:realLockName=${function:Get-CodexInstanceLockName}
@@ -98,6 +160,42 @@ if($fail){throw '模拟后台验收失败。'}
     $result=Invoke-Codex1Repair -ProfileDir $profile -SkipNetwork
     Assert-Repair ($result.Status -eq 'failed' -and -not (Test-Path -LiteralPath (Join-Path $profile 'assistant-instance'))) 'Uninitialized instance directory was created.'
     $script:ready=$true
+    $sessionId=[Diagnostics.Process]::GetCurrentProcess().SessionId
+    $officialPath='C:\Program Files\WindowsApps\OpenAI.Codex_1.2.3.4_x64__test\app\ChatGPT.exe'
+    $script:fixtureSnapshot=@([pscustomobject]@{SessionId=$sessionId;CommandLine=$null;ExecutablePath=$officialPath})
+    $unknown=Invoke-Codex1Repair -ProfileDir $profile -BuildAdapter -RepairSandbox -RepairSharedRuntime -EnvironmentId 'fixture-line'
+    $unknownState=$unknown.Results|Where-Object Name -eq '运行状态'
+    Assert-Repair ($unknown.ReadOnly -and $unknown.Status -eq 'attention' -and $unknownState.State -eq 'attention' -and
+        $unknownState.Message -match '无法确认' -and -not $unknown.ReportDirectory -and -not $script:sandboxCalls.Count -and
+        -not $script:networkCalls.Count -and -not (Test-Path -LiteralPath (Join-Path $profile 'assistant-instance'))) 'A running Codex with unreadable ownership allowed profile writes.'
+    $unreadable=@(
+        [pscustomobject]@{SessionId=$sessionId;Name='ChatGPT.exe';CommandLine=$null;ExecutablePath=$null}
+        [pscustomobject]@{SessionId=$sessionId;Name='codex.exe';CommandLine=$null;ExecutablePath=$null}
+        [pscustomobject]@{SessionId=$sessionId;Name='codex.exe';CommandLine=$null;ExecutablePath=(Join-Path (Split-Path $officialPath) 'resources\bin\codex.exe')}
+        [pscustomobject]@{SessionId=$sessionId;Name='codex.exe';CommandLine=$null;ExecutablePath=('\\?\'+(Join-Path $profile 'adapters\cache\bin\codex.exe'))}
+        [pscustomobject]@{SessionId=$sessionId;Name='codex.exe';CommandLine=$null;ExecutablePath=(Join-Path $profile 'assistant-instance\repair-runtime\bin\cache\codex.exe')}
+    )
+    foreach($process in $unreadable){
+        $writeState=Get-Codex1RepairLifecycleStatus -ProfileDir $profile -ProcessSnapshot @($process)
+        Assert-Repair ($writeState.WriteBlocked -and $writeState.WriteBlockedReason -match '无法确认') 'An unreadable desktop process or a legacy official Core did not block repair writes.'
+        $process.SessionId++
+        $otherSession=Get-Codex1RepairLifecycleStatus -ProfileDir $profile -ProcessSnapshot @($process)
+        Assert-Repair (-not $otherSession.WriteBlocked) 'An uninspectable process from another session blocked repair.'
+    }
+    $ignored=@(
+        [pscustomobject]@{SessionId=$sessionId+1;CommandLine=$null;ExecutablePath=$officialPath}
+        [pscustomobject]@{SessionId=$sessionId+1;Name='ChatGPT.exe';CommandLine=$null;ExecutablePath=$null}
+        [pscustomobject]@{SessionId=$sessionId;CommandLine=$null;ExecutablePath='C:\Program Files\ChatGPT\ChatGPT.exe'}
+        [pscustomobject]@{SessionId=$sessionId;CommandLine='ChatGPT.exe --user-data-dir=C:\other';ExecutablePath=$officialPath}
+        [pscustomobject]@{SessionId=$sessionId;Name='codex.exe';CommandLine=$null;ExecutablePath=(Join-Path ($profile+'-other') 'adapters\cache\bin\codex.exe')}
+        [pscustomobject]@{SessionId=$sessionId;Name='codex.exe';CommandLine=$null;ExecutablePath=(Join-Path $profile 'assistant-instance\repair-runtime-old\bin\cache\codex.exe')}
+    )
+    $known=Get-Codex1RepairLifecycleStatus -ProfileDir $profile -ProcessSnapshot $ignored
+    $empty=Get-Codex1RepairLifecycleStatus -ProfileDir $profile -ProcessSnapshot @()
+    Assert-Repair (-not $known.WriteBlocked -and -not $empty.WriteBlocked) 'Unrelated software, known ownership, another session, or a supplied empty snapshot blocked repair.'
+    $script:fixtureSnapshot=@()
+    $result=Invoke-Codex1Repair -ProfileDir $profile -ReadOnly -BuildAdapter -RepairSandbox -RepairSharedRuntime -EnvironmentId 'fixture-line'
+    Assert-Repair ($result.ReadOnly -and $result.FixedCount -eq 0 -and -not $result.ReportDirectory -and -not $script:sandboxCalls.Count -and -not $script:networkCalls.Count -and -not (Test-Path -LiteralPath (Join-Path $profile 'assistant-instance'))) 'A queued read-only check began writing after the instance exited.'
     # Upstream source links are inputs, not repair destinations.
     $sourceRoot=Join-Path $profile 'adapters\sources\fixture'
     [void][IO.Directory]::CreateDirectory($sourceRoot)
@@ -181,6 +279,7 @@ if($fail){throw '模拟后台验收失败。'}
     $stale="[mcp_servers.node_repl]`ncommand = '$oldNode\bin\node.exe'`n[mcp_servers.node_repl.env]`nCODEX_CLI_PATH = '$oldCli'`nTZ = 'America/Los_Angeles'`n"
     [IO.File]::WriteAllText((Join-Path $profile 'config.toml'),$stale)
     $result=Invoke-Codex1Repair -ProfileDir $profile -EnvironmentId 'fixture-line' -RepairSandbox -BuildAdapter
+    Assert-Repair ($script:buildRouteStarts -eq 1 -and $script:buildRouteStops -eq 1 -and [IO.File]::ReadAllText((Join-Path $script:fakeProject 'upstream\last-build-proxy')) -eq 'http://127.0.0.1:45124') 'Repair build did not use and release the selected instance route.'
     Assert-Repair ([IO.File]::ReadAllText($activeHost) -eq 'rebuilt-codex-code-mode-host.exe') 'A corrupt but existing active host was not rebuilt.'
     Assert-Repair ([IO.File]::ReadAllText($runtimeConfigPath) -ceq $validRuntime) 'Backend smoke timezone overwrote the actual launch configuration.'
     Assert-Repair (@($result.Results|Where-Object {$_.Name -eq '原生请求代理' -and $_.State -eq 'ok'}).Count -eq 1) 'Valid runtime configuration was not checked.'
@@ -199,6 +298,28 @@ if($fail){throw '模拟后台验收失败。'}
     Assert-Repair ($script:networkCalls.Count -eq 1 -and $script:networkCalls[0].EnvironmentId -eq 'fixture-line' -and $script:networkCalls[0].ProfileDir -eq $profile) 'Selected environment or profile was not used for network.'
     $history=@(Get-Codex1RepairHistory -ProfileDir $profile -Limit 1)
     Assert-Repair ($history.Count -eq 1 -and $history[0].ReportDirectory -eq $result.ReportDirectory) 'Recent repair history failed.'
+    $historyProfile=Join-Path $fixture 'history-fixture'
+    $historyRoot=Join-Path $historyProfile 'assistant-instance\repair-reports'
+    $complete=Join-Path $historyRoot 'complete'
+    $missing=Join-Path $historyRoot 'missing'
+    $malformed=Join-Path $historyRoot 'malformed'
+    [void][IO.Directory]::CreateDirectory($complete)
+    [void][IO.Directory]::CreateDirectory($missing)
+    [void][IO.Directory]::CreateDirectory($malformed)
+    foreach($leaf in @('report.json','检查结果.txt')){
+        Copy-Item -LiteralPath (Join-Path $result.ReportDirectory $leaf) -Destination (Join-Path $complete $leaf)
+    }
+    [IO.File]::WriteAllText((Join-Path $malformed 'report.json'),'{')
+    [IO.File]::WriteAllText((Join-Path $malformed '检查结果.txt'),'fixture')
+    [IO.Directory]::SetLastWriteTimeUtc($complete,[datetime]::UtcNow.AddMinutes(-3))
+    [IO.Directory]::SetLastWriteTimeUtc($malformed,[datetime]::UtcNow.AddMinutes(-2))
+    [IO.Directory]::SetLastWriteTimeUtc($missing,[datetime]::UtcNow.AddMinutes(-1))
+    $incomplete=$false
+    $history=@(Get-Codex1RepairHistory -ProfileDir $historyProfile -Limit 1 -LatestIncomplete ([ref]$incomplete))
+    Assert-Repair ($incomplete -and $history.Count -eq 1 -and $history[0].ReportDirectory -eq $complete) 'Incomplete runs hid the latest valid report.'
+    [IO.Directory]::SetLastWriteTimeUtc($complete,[datetime]::UtcNow)
+    $history=@(Get-Codex1RepairHistory -ProfileDir $historyProfile -Limit 2 -LatestIncomplete ([ref]$incomplete))
+    Assert-Repair (-not $incomplete -and $history.Count -eq 1) 'Older incomplete reports raised a latest-run warning or counted toward the limit.'
     # Failed rebuild and invalid launch config must report attention without replacing wrappers.
     [IO.File]::WriteAllText($activeHost,'corrupt-active-host-again')
     [IO.File]::WriteAllText((Join-Path $script:fakeProject 'upstream\fail-rebuild'),'simulate failure')
@@ -207,7 +328,8 @@ if($fail){throw '模拟后台验收失败。'}
     $proxyModule=Join-Path $script:fakeProject 'standalone-helper\target\release\node-runtime-v4\node-repl-proxy.cjs'
     Remove-Item -LiteralPath $proxyModule
     $preservedConfig=[IO.File]::ReadAllText((Join-Path $profile 'config.toml'))
-    $result=Invoke-Codex1Repair -ProfileDir $profile -SkipNetwork -BuildAdapter
+    $result=Invoke-Codex1Repair -ProfileDir $profile -EnvironmentId 'fixture-line' -SkipNetwork -BuildAdapter
+    Assert-Repair ($script:buildRouteStarts -eq 2 -and $script:buildRouteStops -eq 2) 'Failed build left the selected route running.'
     Assert-Repair ($result.Status -eq 'attention' -and @($result.Results|Where-Object {$_.Name -eq '实际时区后台' -and $_.State -eq 'attention'}).Count -eq 1 -and [IO.File]::ReadAllText($activeHost) -eq 'corrupt-active-host-again') 'Failed active rebuild reported success.'
     Assert-Repair ([IO.File]::ReadAllText((Join-Path $activeRoot 'adapter.json')) -ceq $savedManifest) 'Failed rebuild left a previous manifest pointing at unverified files.'
     Assert-Repair (@($result.Results|Where-Object {$_.Name -eq '原生请求代理' -and $_.State -eq 'attention'}).Count -eq 1) 'Invalid runtime configuration was falsely validated.'
@@ -220,6 +342,29 @@ if($fail){throw '模拟后台验收失败。'}
         $script:RepairResults=New-Object 'System.Collections.Generic.List[object]'
         Repair-CodexNativeProxy -ConfigRoot $profile -AllowWrite $false
         Assert-Repair ($script:RepairResults.Count -eq 1 -and $script:RepairResults[0].State -eq 'attention') ('Invalid runtime field passed: '+$mutation)
+    }
+    $proxyProfile=Join-Path $fixture 'native-proxy'
+    [void][IO.Directory]::CreateDirectory($proxyProfile)
+    $proxyConfigPath=Join-Path $proxyProfile 'codex1-runtime.json'
+    $proxyCases=@(
+        @{Label='basic loopback HTTP'; Mode='basic'; Address='http://127.0.0.1:61234'; State='ok'}
+        @{Label='legacy SOCKS'; Mode=$null; Address='socks5h://127.0.0.1:61234'; State='ok'}
+        @{Label='legacy HTTP'; Mode=$null; Address='http://127.0.0.1:61234'; State='attention'}
+        @{Label='enhanced HTTP'; Mode='enhanced'; Address='http://127.0.0.1:61234'; State='attention'}
+        @{Label='basic remote HTTP'; Mode='basic'; Address='http://192.0.2.10:61234'; State='attention'}
+        @{Label='basic HTTP with an implicit port'; Mode='basic'; Address='http://127.0.0.1'; State='attention'}
+        @{Label='basic HTTP with an explicit default port'; Mode='basic'; Address='http://127.0.0.1:80'; State='ok'}
+    )
+    foreach($case in $proxyCases){
+        $data=$validRuntime|ConvertFrom-Json
+        if($null -ne $case.Mode){$data|Add-Member -NotePropertyName launch_mode -NotePropertyValue $case.Mode}
+        $data.http_proxy=$data.https_proxy=$data.all_proxy=$case.Address
+        $runtimeText=$data|ConvertTo-Json
+        [IO.File]::WriteAllText($proxyConfigPath,$runtimeText)
+        $script:RepairResults=New-Object 'System.Collections.Generic.List[object]'
+        Repair-CodexNativeProxy -ConfigRoot $proxyProfile -AllowWrite $false
+        Assert-Repair ($script:RepairResults.Count -eq 1 -and $script:RepairResults[0].State -eq $case.State -and
+            [IO.File]::ReadAllText($proxyConfigPath) -ceq $runtimeText) ('Unexpected native proxy check: '+$case.Label)
     }
     # Custom profiles have independent locks, backups, reports, adapters and route ownership.
     $alpha=Join-Path $env:USERPROFILE 'instances\alpha'
@@ -274,12 +419,94 @@ if($fail){throw '模拟后台验收失败。'}
     Assert-Repair ([IO.File]::ReadAllText((Join-Path $ordinary 'auth.json')) -eq 'ordinary-login-preserved' -and @(Get-Codex1RepairHistory -ProfileDir $profile -Limit 100).Count -eq $defaultReports) 'Default repair changed login or Codex1 reports.'
     $defaultReport=Get-Content -LiteralPath $result.ReportPath -Raw -Encoding UTF8|ConvertFrom-Json
     Assert-Repair ($defaultReport.InstanceName -eq 'Codex' -and $defaultReport.ProfileDir -eq $ordinary -and @($defaultReport.Backups|Where-Object {-not $_.Original.StartsWith($ordinary+'\') -or -not $_.Backup.StartsWith($result.ReportDirectory+'\')}).Count -eq 0) 'Default repair report or backups crossed instance boundaries.'
+    $script:registeredProfile=$ordinary
+    $sandboxCount=$script:sandboxCalls.Count
+    $versionReads=$script:versionReads
+    $builderLog=Join-Path $script:fakeProject 'adapter\builder-calls.txt'
+    $buildLogBefore=[IO.File]::ReadAllText($builderLog)
+    $logsDb=Join-Path $ordinary 'logs_2.sqlite'
+    [CodexRepair.Sqlite]::Execute($logsDb,'PRAGMA journal_mode=WAL; CREATE TABLE logs (id INTEGER);',$true)
+    $onlyCheck=Invoke-Codex1Repair -ProfileDir $ordinary -ReadOnly -BuildAdapter -RepairSandbox -RepairSharedRuntime -EnvironmentId 'fixture-line'
+    $onlyResult=$onlyCheck.Results | Where-Object Name -eq '实际时区后台'
+    Assert-Repair ($onlyCheck.ReadOnly -and $onlyResult.State -eq 'skipped' -and -not $onlyResult.RequiredForLaunch -and
+        $script:versionReads -eq $versionReads -and $script:sandboxCalls.Count -eq $sandboxCount -and $script:resolverReads -eq 0 -and
+        [IO.File]::ReadAllText($builderLog) -ceq $buildLogBefore) 'Read-only primary check reported an optional backend fault or performed a write operation.'
+    Assert-Repair (@($onlyCheck.Results|Where-Object {$_.Name -in @('会话长连接','模型可用性') -and $_.State -eq 'skipped' -and $_.Message -match 'WAL'}).Count -eq 2 -and
+        -not [IO.File]::Exists($logsDb+'-wal') -and -not [IO.File]::Exists($logsDb+'-shm')) 'A read-only check created SQLite WAL sidecars or hid the skipped diagnostics.'
+    $null=[CodexRepair.Sqlite]::Query($logsDb,'SELECT id FROM logs')
+    $walStatus=Invoke-Codex1ReadOnlyDatabaseCheck -Paths @($logsDb) -Action {
+        foreach($suffix in @('-wal','-shm')){
+            $locked=$false
+            try{[IO.File]::Delete($logsDb+$suffix)}catch [IO.IOException]{$locked=$true}
+            Assert-Repair $locked 'Another client could delete a WAL sidecar during a read-only diagnostic.'
+        }
+        $rows=[CodexRepair.Sqlite]::Query($logsDb,'SELECT id FROM logs')
+        Assert-Repair ($rows.Count -eq 0) 'Holding existing WAL sidecars blocked a read-only query.'
+    }
+    Assert-Repair ($walStatus -eq 'checked') 'Read-only checks could not use existing WAL sidecars.'
+    foreach($suffix in @('-wal','-shm','')){[IO.File]::Delete($logsDb+$suffix)}
+    $missing=Invoke-Codex1Repair -ProfileDir $ordinary -SkipNetwork
+    $missingResult=$missing.Results | Where-Object Name -eq '实际时区后台'
+    Assert-Repair ($missingResult.State -eq 'skipped' -and -not $missingResult.RequiredForLaunch -and
+        $script:versionReads -eq $versionReads -and [IO.File]::ReadAllText($builderLog) -ceq $buildLogBefore) 'Default repair invoked the builder or probed a version for a missing optional backend.'
+    $ordinaryCache=Join-Path $ordinary 'adapters'
+    [void][IO.Directory]::CreateDirectory($ordinaryCache)
+    $missing=Invoke-Codex1Repair -ProfileDir $ordinary -SkipNetwork
+    $missingResult=$missing.Results | Where-Object Name -eq '实际时区后台'
+    Assert-Repair ($missingResult.State -eq 'skipped' -and -not $missingResult.RequiredForLaunch -and
+        [IO.File]::ReadAllText($builderLog) -ceq $buildLogBefore) 'Default repair attempted to seed or rebuild an optional backend in an existing cache.'
+    $requiredCheck=Invoke-Codex1Repair -ProfileDir $profile -ReadOnly -BuildAdapter -RepairSandbox -RepairSharedRuntime -EnvironmentId 'fixture-line'
+    $requiredResult=$requiredCheck.Results | Where-Object { $_.Name -eq 'Windows 沙盒' -and $_.State -eq 'attention' }
+    Assert-Repair ($requiredCheck.ReadOnly -and $requiredResult.State -eq 'attention' -and -not $requiredResult.RequiredForLaunch -and
+        $script:sandboxCalls.Count -eq $sandboxCount -and $script:resolverReads -eq 0 -and
+        [IO.File]::ReadAllText($builderLog) -ceq $buildLogBefore) 'Read-only Codex1 check failed to report its required backend or invoked a write operation.'
+    $basicRepair=Invoke-Codex1Repair -ProfileDir $profile -SkipNetwork
+    $sandboxNote=$basicRepair.Results | Where-Object { $_.Name -eq 'Windows 沙盒' -and $_.State -eq 'attention' }
+    Assert-Repair ($sandboxNote -and -not $sandboxNote.RequiredForLaunch -and
+        [IO.File]::ReadAllText($builderLog) -ceq $buildLogBefore -and $script:sandboxCalls.Count -eq $sandboxCount) 'Basic repair started a build or reconfigured the registered sandbox.'
+    $script:switchDuringVersion=$true
+    $packageChanged=Invoke-Codex1Repair -ProfileDir $profile -EnvironmentId 'fixture-line' -SkipNetwork -BuildAdapter
+    $script:switchDuringVersion=$false;$script:packageName='fixture-package'
+    $changedAdapter=$packageChanged.Results | Where-Object Name -eq '实际时区后台'
+    Assert-Repair ($changedAdapter.State -eq 'attention' -and $changedAdapter.RequiredForLaunch -and $changedAdapter.Message -match '切换了安装包' -and
+        [IO.File]::ReadAllText($builderLog) -ceq $buildLogBefore) 'Repair attempted to prepare a required backend for an outdated installation.'
+    $badReceipt=Join-Path $script:fakeProject 'upstream\bad-build-receipt'
+    [IO.File]::WriteAllText($badReceipt,'fixture')
+    $buildStarts=$script:buildRouteStarts
+    $result=Invoke-Codex1Repair -ProfileDir $profile -EnvironmentId 'fixture-line' -SkipNetwork -BuildAdapter
+    $failedRequired=$result.Results | Where-Object Name -eq '实际时区后台'
+    Assert-Repair ($result.Status -eq 'attention' -and $failedRequired.RequiredForLaunch -and $failedRequired.State -eq 'attention' -and $script:buildRouteStarts -eq ($buildStarts+1)) 'A successful compiler report without a matching sandbox identity was accepted.'
+    [IO.File]::Delete($badReceipt)
+    $invalidCached=Join-Path $script:fakeProject 'upstream\cached-with-bad-identity'
+    [IO.File]::WriteAllText($invalidCached,'fixture')
+    $result=Invoke-Codex1Repair -ProfileDir $profile -EnvironmentId 'fixture-line' -SkipNetwork -BuildAdapter
+    [IO.File]::Delete($invalidCached)
+    $readyRequired=$result.Results | Where-Object Name -eq '实际时区后台'
+    Assert-Repair ($readyRequired.RequiredForLaunch -and $readyRequired.State -eq 'fixed' -and $script:buildRouteStarts -eq ($buildStarts+2) -and $script:sandboxCalls.Count -eq $sandboxCount) 'Explicit adapter repair failed to prepare the requested sandbox.'
+    $result=Invoke-Codex1Repair -ProfileDir $profile -EnvironmentId 'fixture-line' -SkipNetwork -RepairSandbox
+    $cachedRequired=$result.Results | Where-Object Name -eq '实际时区后台'
+    Assert-Repair (-not $cachedRequired.RequiredForLaunch -and $cachedRequired.State -eq 'ok' -and $script:buildRouteStarts -eq ($buildStarts+2) -and ($script:sandboxCalls | Select-Object -Last 1).Adapter.SandboxNamespace -match '^[0-9a-f]{10}$') 'An explicit sandbox repair failed to reuse the verified independent adapter.'
+    $primarySandbox=Invoke-Codex1Repair -ProfileDir $ordinary -SkipNetwork -BuildAdapter -RepairSandbox
+    $primaryAdapter=$primarySandbox.Results|Where-Object Name -eq '实际时区后台'
+    Assert-Repair ($primaryAdapter.State -eq 'fixed' -and -not $primaryAdapter.RequiredForLaunch -and
+        -not ($script:sandboxCalls|Select-Object -Last 1).Adapter) 'Primary sandbox repair selected the optional enhanced backend instead of the registered official backend.'
+    $script:registeredProfile=$null
     $script:Codex1RepairProfile=$profile
+    $rollout=Join-Path $profile 'rollout.jsonl'
+    $rolloutText='{"type":"session_meta","payload":{"id":"fixture-rollout"}}'+"`n"
+    [IO.File]::WriteAllText($rollout,$rolloutText)
+    $prefixedRollout='\\?\'+$rollout
+    $meta=Get-LineageMetadata $prefixedRollout
+    Assert-Repair ($meta.Id -eq 'fixture-rollout' -and $meta.Path -ceq $rollout -and [IO.File]::ReadAllText($rollout) -ceq $rolloutText) 'A drive-prefixed rollout path was rejected or modified.'
+    $denied=$false
+    try {$null=Get-LineageMetadata ('\\?\'+(Join-Path $ordinary 'config.toml'))}catch{$denied=$_.Exception.Message -eq '修复目标超出了当前实例资料目录。'}
+    Assert-Repair $denied 'A drive-prefixed reference to a different profile was accepted.'
     # Shared runtime repair is explicit, checks both instances, and keeps scoped backups.
     $sharedBefore=@(Get-ChildItem -LiteralPath $shared -Recurse -File).Count
     $script:sharedInUse=$true
     $blocked=Invoke-Codex1Repair -ProfileDir $profile -SkipNetwork -RepairSharedRuntime
-    Assert-Repair (@($blocked.Results|Where-Object {$_.Name -eq '桌面共享运行文件' -and $_.State -eq 'attention'}).Count -eq 1 -and @(Get-ChildItem -LiteralPath $shared -Recurse -File).Count -eq $sharedBefore) 'Shared runtime was changed while another instance was using it.'
+    Assert-Repair (@($blocked.Results|Where-Object {$_.Name -eq '桌面共享运行文件' -and $_.State -eq 'attention'}).Count -eq 1 -and @(Get-ChildItem -LiteralPath $shared -Recurse -File).Count -eq $sharedBefore -and
+        $script:resolverReads -eq 0) 'An active shared runtime was scanned or modified.'
     $script:sharedInUse=$false
     $sharedResult=Invoke-Codex1Repair -ProfileDir $profile -SkipNetwork -RepairSharedRuntime
     Assert-Repair (@($sharedResult.Results|Where-Object {$_.Name -eq '桌面共享运行文件' -and $_.State -eq 'fixed'}).Count -eq 1) 'Explicit shared runtime repair did not run.'
@@ -309,6 +536,25 @@ if($fail){throw '模拟后台验收失败。'}
     $unknownResolver=Invoke-Codex1Repair -ProfileDir $profile -SkipNetwork -RepairSharedRuntime
     Assert-Repair (@($unknownResolver.Results|Where-Object {$_.Name -eq '官方备用组件' -and $_.State -eq 'ok'}).Count -eq 1 -and
         @($unknownResolver.Results|Where-Object {$_.Name -eq '桌面共享运行文件' -and $_.State -eq 'attention'}).Count -eq 1) 'An unknown shared resolver blocked the private official runtime or enabled a shared write.'
+    $script:fixtureTransportProbe=[pscustomobject]@{
+        Status='degraded';GeoIp='192.0.2.10';TimeZone='America/Los_Angeles'
+        TransportChecks=[pscustomobject]@{
+            Http=[pscustomobject]@{Ok=$true;Status='ok';Detail='官方模型端点可达（HTTP 401，仅验证传输）。'}
+            WebSocket=[pscustomobject]@{Ok=$false;Status='unavailable';Detail='当前实例没有可用于本次探测的登录凭据。'}
+        }
+    }
+    try{
+        $lineResult=Invoke-Codex1Repair -ProfileDir $profile -EnvironmentId 'fixture-line'
+        $line=$lineResult.Results|Where-Object Name -eq '线路连接'
+        $savedLine=(Get-Content -LiteralPath $lineResult.ReportPath -Raw -Encoding UTF8|ConvertFrom-Json).Results|Where-Object Name -eq '线路连接'
+        Assert-Repair ($line.State -eq 'attention' -and $line.Message -match 'HTTP 通过.+仅验证传输.+WebSocket 未能验证.+登录凭据' -and $line.Message -ceq $savedLine.Message) 'Partial transport results were lost or reported as fully verified.'
+        $script:fixtureTransportProbe.Status='failed'
+        $script:fixtureTransportProbe.TransportChecks.Http=[pscustomobject]@{Ok=$false;Status='fail';Detail='连接超时。'}
+        $script:fixtureTransportProbe.TransportChecks.WebSocket=[pscustomobject]@{Ok=$false;Status='fail';Detail='TLS 握手或证书验证失败。'}
+        $lineResult=Invoke-Codex1Repair -ProfileDir $profile -EnvironmentId 'fixture-line'
+        $line=$lineResult.Results|Where-Object Name -eq '线路连接'
+        Assert-Repair ($line.State -eq 'attention' -and $line.Message -match 'HTTP 失败.+连接超时.+WebSocket 失败.+证书验证失败') 'Failed transport probes omitted or changed their distinct diagnostics.'
+    }finally{$script:fixtureTransportProbe=$null}
     [void][IO.Directory]::CreateDirectory((Join-Path $profile 'clash-runtime\sessions'))
     $script:proxyPruneCalls=0
     function Invoke-ProxyEnvironmentRuntime {
@@ -422,6 +668,30 @@ if($fail){throw '模拟后台验收失败。'}
     $script:RepairBackups=[Collections.Generic.List[object]]::new()
     $patched=Repair-CodexDesktopRuntimeCache -RuntimeKind Node -SourceDirectory $currentNode.Source -DestinationRoot $nodeRoot
     Assert-Repair ($patched.RepairedFiles -eq 1 -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($damaged)) -ceq [Convert]::ToBase64String($expectedBytes)) 'The warm check accepted a same-size changed dependency.'
+    $extra=Join-Path (Split-Path $damaged -Parent) 'extra.js'
+    [IO.File]::WriteAllText($extra,'preserve this extra dependency')
+    [IO.File]::Delete($currentNode.Receipt)
+    $withExtra=Repair-CodexDesktopRuntimeCache -RuntimeKind Node -SourceDirectory $currentNode.Source -DestinationRoot $nodeRoot
+    $extraBackup=@($script:RepairBackups | Where-Object Original -eq $extra)
+    Assert-Repair ($withExtra.RepairedFiles -eq 1 -and -not [IO.File]::Exists($extra) -and $extraBackup.Count -eq 1 -and [IO.File]::ReadAllText($extraBackup[0].Backup) -ceq 'preserve this extra dependency') 'An extra Node dependency was ignored or could not be recovered.'
+    $sourceTree=Read-CodexNodeCacheTree -Root $currentNode.Source
+    $targetTree=Read-CodexNodeCacheTree -Root $currentNode.Path -ExpectedFiles $sourceTree.Files
+    $receipt=Get-Content -LiteralPath $currentNode.Receipt -Raw | ConvertFrom-Json
+    Assert-Repair ($targetTree.Hash -ceq $sourceTree.Hash -and $receipt.tree_sha256 -ceq $targetTree.Hash) 'The receipt was published without an exact matching file tree.'
+    $linkedExtra=Join-Path $currentNode.Path 'linked-extra'
+    $null=New-Item -ItemType Junction -Path $linkedExtra -Target $sourceTarget
+    [IO.File]::Delete($currentNode.Receipt)
+    $refused=$false
+    try{
+        $null=Repair-CodexDesktopRuntimeCache -RuntimeKind Node -SourceDirectory $currentNode.Source -DestinationRoot $nodeRoot
+    }catch{
+        $refused=$_.Exception.Message -match '包含链接'
+    }finally{
+        $linkPreserved=[IO.Directory]::Exists($linkedExtra)
+        if($linkPreserved){[IO.Directory]::Delete($linkedExtra)}
+    }
+    Assert-Repair ($refused -and $linkPreserved -and -not [IO.File]::Exists($currentNode.Receipt)) 'An unverified linked Node tree was modified or published.'
+    $null=Repair-CodexDesktopRuntimeCache -RuntimeKind Node -SourceDirectory $currentNode.Source -DestinationRoot $nodeRoot
     $completeDuplicate=Read-CodexNodeCacheTree -Root $duplicateNode -Retiring
     Assert-Repair ($completeDuplicate.Hash -ceq (Read-CodexNodeCacheTree -Root $currentNode.Path -Retiring).Hash) 'The retired duplicate fixture was not complete.'
     $targetRuntime|Add-Member NoteProperty NodeRuntime $currentNode.Runtime

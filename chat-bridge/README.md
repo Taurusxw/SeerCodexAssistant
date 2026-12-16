@@ -1,6 +1,6 @@
 # ChatGPT 本地项目接入
 
-助手的“Chat 接入”页管理 WebCodex 0.5.0 本地服务，通过 OpenAI Secure MCP Tunnel 连接 ChatGPT。当前登记项目为 `E:\Codex\AaSeerProject\SeerCodexAssistant`，连接时使用 Codex1 对应的 ChatGPT 账号。
+助手的“Chat 接入”页管理 WebCodex 本地服务，通过 OpenAI Secure MCP Tunnel 连接 ChatGPT。当前发行包为 WebCodex 0.5.1，登记项目为 `E:\Codex\AaSeerProject\SeerCodexAssistant`，连接时使用 Codex1 对应的 ChatGPT 账号。
 
 ## 首次连接
 
@@ -33,9 +33,10 @@ Codex1 的 ChatGPT 登录与 Platform 隧道运行密钥是两种授权。已有
 ## 运行与维护
 
 - `third_party/webcodex/runtime` 保存一套经过发布包 SHA-256 校验的 Windows x64 程序，使用发布成品，无需本机编译。
+- 停止接入后运行 `python -X utf8 -B .\chat-bridge\install.py`，一并升级 CLI、Server 和 Runner。升级沿用本地服务数据、项目登记和凭据。`manager.py status` 从已安装的 `release.json` 读取版本。
 - `%LOCALAPPDATA%\SeerCodexAssistant\chat-bridge\codex1\managed` 保存本地服务数据、项目登记、日志和加密隧道凭据；目录限当前 Windows 用户与 SYSTEM 访问。
 - `manager.py` 托管 Server、Runner 和原生 OpenAI 隧道。后台持续运行，关闭助手界面后仍可供 ChatGPT 使用。需要停止时使用“停止接入”；该操作结束此接入服务及其任务。
-- 已配置的连接会在重新打开助手时后台恢复。点击“停止接入”后保持停止，直到再次手动启动；重启 Windows 后，重新打开助手即可恢复先前启用的连接。
+- Chat 接入默认关闭。打开助手只读取接入状态。需要连接时点击“启动本地服务”，已保存的隧道凭据可继续使用。“官方隧道设置”默认收起，更换凭据时展开。
 - 状态和设置采用写入、刷盘后替换的保存方式。状态文件损坏时仍可启动，故障内容保留一份 `status.corrupt`；隧道凭据和项目登记继续使用原配置。
 - 托管使用项目现有 Windows Job 进程边界。重复启动复用原进程；停止只作用于本模块创建的进程。Codex、Codex1 的启动与任务继续由原实例模块管理。
 - 官方隧道连接状态依据 WebCodex 原生 `ready`、`health`、`failure` 事件更新。更换密钥只重新连接隧道，本地 Server 与 Runner 保持运行。任务由 WebCodex 自身的持久化 Job 和结果查询管理。
@@ -60,4 +61,4 @@ python -X utf8 -B .\chat-bridge\manager.py stop
 
 ## 来源
 
-[WebCodex v0.5.0](https://github.com/yyjeqhc/webcodex/releases/tag/v0.5.0)、[完整接入说明](https://github.com/yyjeqhc/webcodex/blob/v0.5.0/docs/PERSONAL_SETUP.md)、[MCP 接口与路由](https://github.com/yyjeqhc/webcodex/blob/v0.5.0/docs/MCP.md)、[OpenAI Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)。
+[WebCodex v0.5.1](https://github.com/yyjeqhc/webcodex/releases/tag/v0.5.1)、[完整接入说明](https://github.com/yyjeqhc/webcodex/blob/v0.5.1/docs/PERSONAL_SETUP.md)、[MCP 接口与路由](https://github.com/yyjeqhc/webcodex/blob/v0.5.1/docs/MCP.md)、[OpenAI Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)。

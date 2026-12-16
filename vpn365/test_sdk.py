@@ -106,26 +106,83 @@ class SdkBoundaryTests(unittest.TestCase):
             path.unlink()
             self.assertEqual(watch.ports(), {57777})
 
-    def test_an_updated_native_binary_cannot_be_loaded_under_the_verified_abi(self):
+    def test_each_verified_core_uses_its_own_startup_version(self):
         program=self.root/'programs/365VPN'
         program.mkdir(parents=True)
         dll=program/'core.dll'
-        dll.write_bytes(b'verified fixture code')
-        expected=dict(sdk.COMPATIBILITY,core_sha256=hashlib.sha256(dll.read_bytes()).hexdigest().upper())
-        with patch.dict(os.environ,{'ProgramW6432':str(program.parent)}),patch.object(sdk,'COMPATIBILITY',expected):
-            self.assertEqual(sdk.installed_core(),dll)
+        data_by_version = {'26.11.9': b'previous verified core', '26.11.23': b'current verified core'}
+        versions = {hashlib.sha256(data).hexdigest().upper(): version for version, data in data_by_version.items()}
+        expected = dict(sdk.COMPATIBILITY, app_version_by_core_sha256=versions)
+        with patch.dict(os.environ,{'ProgramW6432':str(program.parent)}), patch.object(sdk,'COMPATIBILITY',expected), \
+                patch.object(sdk.NativeCore,'_configure_environment'), patch.object(sdk.ctypes,'CDLL') as load:
+            for digest, version in versions.items():
+                dll.write_bytes(data_by_version[version])
+                packet = {'core_sha256': digest, 'global_data_root': str(self.global_root),
+                          'cache_b64': base64.b64encode(b'fixture').decode('ascii')}
+                native = sdk.NativeCore(self.root, packet)
+                try:
+                    load.assert_called_with(str(dll))
+                    encoded = load.return_value.Startup.call_args.args[1]
+                    self.assertEqual(json.loads(base64.b64decode(encoded[::-1]))['appVersion'], version)
+                finally:
+                    native.close()
+            previous = hashlib.sha256(data_by_version['26.11.9']).hexdigest().upper()
+            with self.assertRaisesRegex(ValueError,'准备线路时已更新'):
+                sdk.installed_core(previous)
             dll.write_bytes(b'changed native ABI')
             with self.assertRaisesRegex(ValueError,'版本已变化'):sdk.installed_core()
+
+    def test_proxy_bridge_is_preferred_and_has_its_own_verified_exports(self):
+        program = self.root / 'programs/365VPN'
+        program.mkdir(parents=True)
+        legacy = program / 'core.dll'
+        bridge = program / '365vpn.dll'
+        legacy_data = b'verified legacy core'
+        bridge_data = b'verified proxy bridge'
+        legacy.write_bytes(legacy_data)
+        bridge.write_bytes(bridge_data)
+        legacy_digest = hashlib.sha256(legacy_data).hexdigest().upper()
+        bridge_digest = hashlib.sha256(bridge_data).hexdigest().upper()
+        expected = dict(sdk.COMPATIBILITY,
+                        app_version_by_core_sha256={legacy_digest:'26.11.23'},
+                        app_version_by_bridge_sha256={bridge_digest:'26.11.27'})
+        with patch.dict(os.environ,{'ProgramW6432':str(program.parent)}), patch.object(sdk,'COMPATIBILITY',expected), \
+                patch.object(sdk.NativeCore,'_configure_environment'), patch.object(sdk.ctypes,'CDLL') as load:
+            packet = {'core_sha256':bridge_digest,'global_data_root':str(self.global_root),
+                      'cache_b64':base64.b64encode(b'fixture').decode('ascii')}
+            native = sdk.NativeCore(self.root,packet)
+            try:
+                load.assert_called_once_with(str(bridge))
+                library = load.return_value
+                library.v365_SetAppDirectory.assert_called_once_with(str(self.root.resolve()).encode())
+                (encoded,) = library.v365_Startup.call_args.args
+                self.assertEqual(json.loads(base64.b64decode(encoded[::-1]))['appVersion'],'26.11.27')
+                self.assertIs(native.core.Connect,library.v365_StartProxy)
+                self.assertIs(native.core.GetState,library.v365_GetProxyState)
+                library.v365_SetProxyAllowLAN.assert_called_once_with(False)
+                library.v365_SetProxyAllowIPv6.assert_called_once_with(False)
+                library.v365_StopProxy.return_value = None
+                native.port = 41234
+            finally:
+                native.close()
+            library.v365_StopProxy.assert_called_once()
+            bridge.write_bytes(legacy_data)
+            with self.assertRaisesRegex(ValueError,'版本已变化'):
+                sdk.installed_core()
+            bridge.unlink()
+            self.assertEqual(sdk.installed_core(legacy_digest),legacy)
 
     def test_bootstrap_stays_out_of_worker_arguments_and_rejects_shared_port(self):
         appdata=self.root/'appdata/365VPN'
         appdata.mkdir(parents=True)
         private=b'fixture-encrypted-account-cache'
         (appdata/'.config.dat').write_bytes(private)
-        with patch.dict(os.environ,{'APPDATA':str(appdata.parent),'PROGRAMDATA':str(self.global_root.parent)}),patch.object(sdk,'installed_core',return_value=self.root/'core.dll'):
+        digest = hashlib.sha256(b'fixture core').hexdigest().upper()
+        with patch.dict(os.environ,{'APPDATA':str(appdata.parent),'PROGRAMDATA':str(self.global_root.parent)}),patch.object(sdk,'_verified_core',return_value=(self.root/'core.dll',digest)):
             with self.assertRaisesRegex(ValueError,'全局服务冲突'):sdk.prepare_worker('backend-us',57777)
             packet=sdk.prepare_worker('backend-us',41234)
         self.assertEqual(base64.b64decode(packet['cache_b64']),private)
+        self.assertEqual(packet['core_sha256'],digest)
         arguments=sdk.worker_command(self.root)
         self.assertNotIn(packet['cache_b64'],' '.join(arguments))
         self.assertNotIn(private.decode(),' '.join(arguments))

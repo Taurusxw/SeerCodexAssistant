@@ -7,8 +7,8 @@ try {
     $relative=@('instances\launch-runtime.ps1','adapter\build-adapter.ps1',
         'standalone-helper\target\release\node-runtime-v4\codex-node-repl-zone.exe',
         'standalone-helper\target\release\node-runtime-v4\node-repl-proxy.cjs',
-        'standalone-helper\target\release\capacity-runtime-v1\codex-overload-backend.exe',
-        'standalone-helper\node_modules\undici\package.json','standalone-helper\node_modules\socks\package.json',
+        'standalone-helper\target\release\relay-runtime-v2\codex-overload-backend.exe',
+        'standalone-helper\node_modules\undici\package.json','standalone-helper\node_modules\socks\package.json','standalone-helper\node_modules\socks-proxy-agent\package.json',
         'third_party\codex-overload-fix\relay\relay.py','cache\bin\codex.exe',
         'cache\bin\codex-code-mode-host.exe','cache\bin\codex-windows-sandbox-setup.exe','cache\bin\codex-command-runner.exe')
     foreach($name in $relative){$path=Join-Path $fixture $name;[void][IO.Directory]::CreateDirectory((Split-Path $path));[IO.File]::WriteAllText($path,'fixture')}
@@ -36,17 +36,69 @@ exit 0
     $isolated=Get-CodexLaunchRuntime @parameters
     Assert-Runtime ($isolated.Mode -eq 'enhanced' -and $isolated.SandboxNamespace -eq 'fixture-namespace') 'Enhanced startup lost the isolated sandbox.'
     $isolated=Get-CodexLaunchRuntime @parameters -Basic
-    Assert-Runtime ($isolated.Mode -eq 'basic' -and $isolated.CliPath -ne $parameters.BundledCli -and $isolated.SandboxNamespace -eq 'fixture-namespace') 'Basic startup reverted to the conflicting global sandbox.'
+    Assert-Runtime ($isolated.Mode -eq 'basic' -and $isolated.CliPath -ne $parameters.BundledCli -and $isolated.LaunchCli -eq $isolated.CliPath -and $isolated.SandboxNamespace -eq 'fixture-namespace') 'Basic startup reverted to the conflicting global sandbox.'
+    & {
+        $primary=$parameters.Clone()
+        $primary.ProfileDir=Join-Path $env:USERPROFILE '.codex'
+        function Get-CodexSandboxOwnership {[pscustomobject]@{ProfileDir=$primary.ProfileDir}}
+        $wrapper=Join-Path $fixture $relative[2]
+        [IO.File]::Move($wrapper,$wrapper+'.missing')
+        try {
+            $official=Get-CodexLaunchRuntime @primary
+            Assert-Runtime ($official.Mode -eq 'basic' -and $official.LaunchCli -ceq '' -and -not $official.SandboxNamespace) 'An optional cached adapter displaced Desktop discovery during automatic fallback.'
+        } finally {[IO.File]::Move($wrapper+'.missing',$wrapper)}
+    }
     [IO.File]::WriteAllText($builder,"throw 'Fixture adapter unavailable.'")
     $blocked=$false
     try {$null=Get-CodexLaunchRuntime @parameters} catch {$blocked=$_.Exception.Message -match '独立沙盒后台未就绪'}
     Assert-Runtime $blocked 'A missing mandatory sandbox adapter fell back to the known broken runtime.'
+    [IO.File]::WriteAllText($builder,"throw [Management.Automation.ErrorRecord]::new([InvalidOperationException]::new('fixture busy'),'CodexAdapterCacheBusy',[Management.Automation.ErrorCategory]::ResourceBusy,'fixture')")
+    $whenBusy=Get-CodexLaunchRuntime @parameters -Basic
+    Assert-Runtime ($whenBusy.CliPath -eq $parameters.BundledCli -and $whenBusy.LaunchCli -ceq '' -and $whenBusy.Mode -eq 'basic') 'A busy cache blocked the official backend.'
+    $fixtureRecovery=@{Calls=0;Fails=$false;Code='';ExpectedPort=0}
+    $repairScript=Join-Path $fixture 'repair\launch-adapter.ps1'
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $repairScript))
+    [IO.File]::WriteAllText($repairScript,@'
+function Repair-Codex1RequiredLaunchAdapter {
+    param($ProfileDir,$Version,$TimeZone,$EnvironmentId,[int]$Port)
+    if($ProfileDir -ne $parameters.ProfileDir -or $Port -ne $fixtureRecovery.ExpectedPort -or
+        ($Port -and $EnvironmentId) -or (-not $Port -and $EnvironmentId -cne '365vpn-us')){
+        throw 'Wrong profile or route for recovery.'
+    }
+    $fixtureRecovery.Calls++
+    if($fixtureRecovery.Fails){throw 'fixture build failure'}
+}
+'@)
+    [IO.File]::WriteAllText($builder,@'
+if($fixtureRecovery.Calls -eq 0){
+    throw [Management.Automation.ErrorRecord]::new([InvalidOperationException]::new('fixture'),$fixtureRecovery.Code,[Management.Automation.ErrorCategory]::ResourceUnavailable,'fixture')
+}
+[pscustomobject]@{Status='cached';CliPath='fixture-isolated-cli.exe';SandboxNamespace='fixture-namespace'}
+exit 0
+'@)
+    foreach($code in 'CodexAdapterCacheBusy','CodexAdapterCacheMiss'){
+        $fixtureRecovery.Code=$code
+        $fixtureRecovery.Calls=0
+        $ready=Get-CodexLaunchRuntime @parameters -Basic -PrepareRequiredSandbox -EnvironmentId '365vpn-us'
+        Assert-Runtime ($fixtureRecovery.Calls -eq 0 -and $ready.Mode -eq 'basic' -and $ready.CliPath -eq $parameters.BundledCli -and $ready.LaunchCli -ceq '' -and -not $ready.SandboxNamespace) 'Basic startup attempted a build or skipped the official package entry.'
+    }
     function Get-CodexSandboxOwnership {$null}
     [IO.File]::WriteAllText($builder,"throw 'Fixture adapter unavailable.'")
     $value=Get-CodexLaunchRuntime @parameters
     Assert-Runtime ($value.Mode -eq 'basic' -and $value.CliPath -eq 'official-cli.exe' -and $value.Reason -match 'Fixture adapter') 'An adapter failure blocked fallback.'
     $value=Get-CodexLaunchRuntime @parameters -Basic
     Assert-Runtime ($value.Mode -eq 'basic' -and -not $value.Reason -and -not $value.NodeRepl) 'Explicit basic startup still depends on enhanced components.'
+    $primary=$parameters.Clone()
+    $primary.ProfileDir=Join-Path $env:USERPROFILE '.codex'
+    function Get-CodexSandboxOwnership {[pscustomobject]@{ProfileDir=$primary.ProfileDir}}
+    foreach($basicMode in $true,$false){
+        $official=Get-CodexLaunchRuntime @primary -Basic:$basicMode
+        Assert-Runtime ($official.Mode -eq 'basic' -and $official.LaunchCli -ceq '' -and $official.CliPath -eq $primary.BundledCli) 'The main desktop received an explicit official CLI override.'
+    }
+    $primary.Version=''
+    $official=Get-CodexLaunchRuntime @primary
+    Assert-Runtime ($official.Mode -eq 'basic' -and $official.LaunchCli -ceq '') 'A failed version probe blocked official CLI discovery for the main instance.'
+    function Get-CodexSandboxOwnership {$null}
     $unknown=Get-CodexLaunchRuntime -ProfileDir $parameters.ProfileDir -Version '' -TimeZone UTC -BundledCli $parameters.BundledCli
     Assert-Runtime ($unknown.Mode -eq 'basic' -and $unknown.Reason -match 'CLI 版本' -and $unknown.CliPath -eq $parameters.BundledCli) 'An unknown CLI version tried to load an adapter.'
     Remove-Item -LiteralPath (Join-Path $fixture $relative[2])
@@ -56,7 +108,7 @@ exit 0
     $clock=[Diagnostics.Stopwatch]::StartNew()
     $miss=$false
     try { & (Join-Path $project 'adapter\build-adapter.ps1') -Version 'fixture-empty-cache' -TimeZone UTC -CacheRoot (Join-Path $fixture 'empty-cache') -SourceRoot (Join-Path $fixture 'missing-source') -CacheOnly | Out-Null }
-    catch { $miss=$_.Exception.Message -match '没有可用的增强组件缓存' }
+    catch [Management.Automation.ItemNotFoundException] { $miss=$_.Exception.Message -match '通过校验的后台缓存' }
     Assert-Runtime ($miss -and $clock.Elapsed.TotalSeconds -lt 10) 'Cache-only startup waited for or attempted a full build.'
     & {
         $script:packageSequence=New-Object 'System.Collections.Generic.Queue[object]'
@@ -76,6 +128,28 @@ exit 0
         $plan=Get-CodexLaunchPlan -ProfileDir $parameters.ProfileDir -TimeZone UTC -Basic
         Assert-Runtime ($plan.Package.PackageFullName -eq 'new' -and $plan.Application.Executable -eq 'new-desktop.exe' -and
             $plan.Runtime.CliPath -eq 'new-official.exe') 'A package update left the desktop and backend on different installation snapshots.'
+        $script:packageSequence.Enqueue($plan.Package)
+        $reused=Get-CodexLaunchPlan -ProfileDir $parameters.ProfileDir -TimeZone UTC -Basic -Package $plan.Package
+        Assert-Runtime ($reused.Package -eq $plan.Package -and $script:packageSequence.Count -eq 0) 'The initial package was rediscovered or its freshness check was skipped.'
+    }
+    & {
+        $newPackage=[pscustomobject]@{PackageFullName='new'}
+        $oldPackage=[pscustomobject]@{PackageFullName='old'}
+        $calls=[Collections.Generic.List[string]]::new()
+        function Get-CodexDesktopPackage { $newPackage }
+        function Get-CodexInstalledVersion {
+            param($Package,[switch]$AllowUnknownVersion)
+            [pscustomobject]@{Version=$Package.PackageFullName;CliPath='fixture-cli.exe'}
+        }
+        function Get-CodexDesktopApplication { @{Executable='fixture-desktop.exe';Id='App'} }
+        function Get-CodexLaunchRuntime {
+            param($ProfileDir,$Version,$TimeZone,$BundledCli,[switch]$Basic,[switch]$AllowBuild,[switch]$PrepareRequiredSandbox,$EnvironmentId,$ProxyPort)
+            $calls.Add("$Version,$([bool]$PrepareRequiredSandbox),$EnvironmentId,$ProxyPort")
+            if(-not $PrepareRequiredSandbox){throw 'Required sandbox preparation was disabled during a package update.'}
+            @{Mode='basic'}
+        }
+        $plan=Get-CodexLaunchPlan -ProfileDir $parameters.ProfileDir -TimeZone UTC -Package $oldPackage -PrepareRequiredSandbox -EnvironmentId fixture -ProxyPort 45123
+        Assert-Runtime ($plan.Package -eq $newPackage -and ($calls -join ';') -ceq 'old,True,fixture,45123;new,True,fixture,45123') 'The refreshed package did not inherit the sandbox preparation and route.'
     }
     $launchProfile=Join-Path $fixture 'profile'
     [void][IO.Directory]::CreateDirectory($launchProfile)

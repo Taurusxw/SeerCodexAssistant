@@ -12,7 +12,7 @@
 
 `presets.json` 定义两个候选的节点名称、配置名称和协议。`catalog.py` 从 Clash Verge 的当前配置及已保存本地配置中只读定位节点，并将公开的线路与时区关联保存在各实例的 `clash-runtime\environments.json`。默认 Codex1 对应 `%USERPROFILE%\.codex1\clash-runtime`。
 
-`proxy/runtime.py` 统一管理各来源的代理会话；本目录的 `runtime.py` 和 `suites.ps1` 保留原调用入口。Clash 来源调用已安装 Clash Verge 的 `verge-mihomo.exe`，为所选节点运行单独的代理内核。内核只监听随机分配的 `127.0.0.1` 端口，按助手的 [统一分流规则](../proxy/README.md) 选择直连或所选节点，TUN 和控制接口关闭。节点变化只改变代理出口，全部线路沿用同一套规则。
+`proxy/runtime.py` 统一管理各来源的代理会话。本目录的 `runtime.py` 和 `suites.ps1` 保留原调用入口。助手根据 Clash Verge 的内核设置选择正式版或 Alpha，为所选线路运行独立的 Mihomo 进程。内核只监听随机分配的 `127.0.0.1` 端口，按助手的 [统一分流规则](../proxy/README.md) 选择直连或所选节点，TUN 和控制接口关闭。
 
 节点认证参数经标准输入传给内核，命令行、生成配置文件和日志中均不保存这些参数。Mihomo 的标准输入配置入口见 [官方启动代码](https://github.com/MetaCubeX/mihomo/blob/Meta/main.go)。
 
@@ -20,13 +20,17 @@
 
 ## 依赖与验证
 
-Python 使用助手专属的 `D:\Anaconda\envs\CodexAssistant` 环境，由 `strict-network/.venv/pyvenv.cfg` 中的 `executable` 统一绑定。依赖版本见 [Python 依赖](../maintenance/python-requirements.txt)。Mihomo 内核从已安装 Clash Verge 的目录读取。
+本机助手使用 Python 3.12.10。`Get-CodexAssistantPython` 从 `strict-network/.venv/pyvenv.cfg` 的 `executable` 字段读取专用环境路径。独立安装模块依赖时，在项目根目录用目标 Python 环境运行 `python -m pip install -r clash/requirements.txt`。该清单安装 PyYAML、psutil 和 Windows 所需的时区数据，具体版本沿用 [助手的 Python 依赖清单](../maintenance/python-requirements.txt)。
+
+选择正式版时，助手优先使用 `%LOCALAPPDATA%\SeerCodexAssistant\mihomo\mihomo.exe`，文件缺失时使用 Clash Verge 安装目录中的正式版。选择 Alpha 时使用 Clash Verge 安装目录中的 Alpha。内核选择在创建代理会话时生效。
 
 ```powershell
-python -X utf8 -B clash/test_runtime.py
+. .\launcher-core.ps1
+$python = Get-CodexAssistantPython
+& $python -X utf8 -B -m unittest discover -s clash -p test_runtime.py
 powershell.exe -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File test-launcher-ui.ps1
 .\start-codex1.ps1 -EnvironmentId ea-us
 .\start-codex1.ps1 -EnvironmentId ytoo-us-02
 ```
 
-前两项检查节点匹配、时区关联、独立端口、认证参数边界、进程归属和界面交互。后两项检测真实线路并验证应用启动参数，完成后关闭检测用代理；加上 `-Start` 才打开默认 Codex1 窗口。其他实例使用 `-ProfileDir <资料目录>` 指定。
+模块测试检查节点匹配、时区关联、独立端口、认证参数边界和进程归属，界面测试检查启动页交互。最后两条命令检测真实线路并验证应用启动参数，完成后关闭检测用代理。加上 `-Start` 可打开默认 Codex1 窗口。其他实例可用 `-ProfileDir <资料目录>` 指定。

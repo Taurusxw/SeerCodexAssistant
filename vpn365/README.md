@@ -1,6 +1,6 @@
 # 365VPN 独立代理
 
-助手通过本机 `C:\Program Files\365VPN\core.dll` 按地区建立独立代理。先在 365VPN 客户端登录并刷新线路，再打开助手，选择 Codex 或 Codex1，将“线路来源”设为“365VPN”，选定地区后启动所选实例。原客户端可以保持断开；账号缓存过期时需回原客户端刷新。两个实例分别保留自己的账号与会话资料。
+助手使用本机 `C:\Program Files\365VPN` 下已验证的 `365vpn.dll` 或 `core.dll` 按地区建立独立代理。先在 365VPN 客户端登录并刷新线路，再打开助手，选择 Codex 或 Codex1，将“线路来源”设为“365VPN”，选定地区后启动所选实例。原客户端可以保持断开；账号缓存过期时需回原客户端刷新。两个实例分别保留自己的账号与会话资料。
 
 地区来自当前登录账号的本地缓存。助手按地区调用内核，由内核选择该地区的线路；目前这台电脑可读取 38 个地区。点击检测或启动时，会检测实际出口、核对国家并匹配 IANA 时区，线路和时区分别保存在所选实例中。更换运行中实例的地区，需先关闭该实例再启动。
 
@@ -20,20 +20,26 @@
 
 ## 内核兼容与依赖
 
-当前使用 26.11.9 原客户端和 26.10.11 兼容内核。26.11.9 内核在原客户端默认端口 `57777` 下读取缺失的 `config.yaml`；补入测试配置后，该端口的 UDP 监听又被本机 Windows 保留范围拦截。恢复升级前内核后，原客户端“美国／智能分流”、美国实际出口和 HTTPS 访问均已通过验证。
+2026 年 12 月 14 日使用 365VPN 26.12.14 的已签名 Windows x64 安装包，在隔离目录验证了 `365vpn.dll`。助手读到 38 个地区，美国和日本独立代理可同时运行。两条线路的出口国家、官方模型端点的 HTTP 连通性和 WebSocket 握手均通过检查。验证期间沿用原客户端的登录状态，系统代理、TUN 和原有会话保持不变。
 
-`compatibility.json` 保留客户端版本 26.11.9，并固定已恢复 `core.dll` 的 SHA-256 和 `Connect(tag, mode, port)` 调用约定。内核变化时停止此来源，兼容验证通过后再更新记录。后续安装原客户端更新会覆盖此兼容内核，需同时验证原客户端默认连接和助手独立线路。项目直接读取已安装的 DLL，不附带分发该文件。
+2026 年 12 月 1 日验证了 365VPN 26.11.30。助手读取到 38 个地区。美国和日本的独立代理可同时运行，出口时区分别为 `America/Los_Angeles` 和 `Asia/Tokyo`。主 Codex 和 Codex1 的线路检测均通过官方端点的 HTTP 连通性和 WebSocket 握手检查。临时代理按会话归属回收。
+
+2026 年 11 月 29 日验证了 365VPN 26.11.27。原客户端默认端口 `57777` 的美国出口通过了 HTTPS 检测。助手的美国和日本代理同时连通，出口时区分别为 `America/Los_Angeles` 和 `Asia/Tokyo`。临时会话按实例归属回收。主 Codex 和 Codex1 通过美国线路访问官方模型端点，HTTP 可达，WebSocket 握手通过。
+
+`compatibility.json` 按文件名记录已验证 DLL 的 SHA-256 和 SDK 启动版本。26.11.27、26.11.30 和 26.12.14 使用 `365vpn.dll` 的 `v365_StartProxy` 启动私有代理。26.11.23 原版内核和 26.11.9 客户端搭配的 26.10.11 内核使用 `core.dll` 的 `Connect` 入口。助手会优先检查 `365vpn.dll`，检测到未验证的版本时暂停使用该线路来源。安装新版或更换 DLL 后，线路目录会重新生成。
 
 手动更新原客户端前，先在“Chat 接入”页点击“停止接入”，再完全退出使用此来源的 Codex、Codex1 及各自后台，最后退出 365VPN 客户端。Chat 接入有自己的独立线路，关闭助手窗口或 365VPN 主窗口后仍可能持有 DLL。
 
-Python 使用助手专属的 `D:\Anaconda\envs\CodexAssistant` 环境，由 `strict-network/.venv/pyvenv.cfg` 统一绑定，依赖版本见 [Python 依赖](../maintenance/python-requirements.txt)。`sdk.py` 管理本机 SDK 接口、端口和缓存；`catalog.py` 仅向界面提供地区、状态及线路时区关联；`proxy/providers.py` 选择代理来源，`proxy/ui.ps1` 管理来源与地区选择。
+`Get-CodexAssistantPython` 从 `strict-network/.venv/pyvenv.cfg` 读取本机助手的 Python 解释器。`sdk.py` 管理 SDK 接口、端口和缓存，`catalog.py` 向界面提供地区、状态及线路时区关联。`proxy/providers.py` 选择代理来源，`proxy/ui.ps1` 管理来源与地区选择。[Python 依赖](../maintenance/python-requirements.txt)
 
 ## 验证入口
 
 ```powershell
-python -X utf8 -B vpn365/test_sdk.py
-python -X utf8 -B proxy/test_runtime.py
-python -X utf8 -B vpn365/test_live.py
+. .\launcher-core.ps1
+$python = Get-CodexAssistantPython
+& $python -X utf8 -B vpn365/test_sdk.py
+& $python -X utf8 -B proxy/test_runtime.py
+& $python -X utf8 -B vpn365/test_live.py
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File instances/test-profile-launch.ps1 -EnvironmentId 365vpn-us
 ```
 

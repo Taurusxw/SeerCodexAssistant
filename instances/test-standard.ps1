@@ -22,10 +22,15 @@ function Invoke-CommandInDesktopPackage {
     foreach($key in @('NODE_OPTIONS','NODE_REPL_UNTRUSTED_ENV_ALLOWLIST','NODE_REPL_NODE_PATH')){$node[$key]=[Environment]::GetEnvironmentVariable($key,'Process')}
     $script:requests+=,[pscustomobject]@{Data=$request;Proxy=[Environment]::GetEnvironmentVariable('HTTP_PROXY','Process');Zone=[Environment]::GetEnvironmentVariable('TZ','Process');Private=[Environment]::GetEnvironmentVariable('CODEX_ASSISTANT_FIXTURE','Process');Node=$node}
     if($script:failLaunch){throw 'fixture package failure'}
-    $status=if($script:replyQueue.Count){$script:replyQueue.Dequeue()}elseif($request.verify_only){'validated'}else{'spawned'}
+    $status=if($script:replyQueue.Count){$script:replyQueue.Dequeue()}elseif($request.verify_only){'validated'}else{'awaiting_claim'}
     $nonce=if($status -eq 'foreign'){'wrong-receipt'}else{$request.nonce}
     $reply=@{nonce=$nonce;reply=@{status=$status}}
-    if($status -eq 'spawned'){$reply.reply.pid=123}
+    if($status -in @('awaiting_claim','spawned')){$reply.reply.pid=123}
+    if($status -eq 'awaiting_claim'){
+        Assert-Standard ($LaunchArguments.StartsWith('--codex-instance-launch-claimed ') -and $request.launch_owner_pid -eq $PID) 'Missing launch claim owner.'
+        $complete=[Threading.EventWaitHandle]::OpenExisting("Local\SeerCodexLaunch-$($request.nonce)-Complete")
+        try{[void]$complete.Set()}finally{$complete.Dispose()}
+    }
     [IO.File]::WriteAllText($request.result_path,($reply|ConvertTo-Json -Depth 5))
 }
 try {
@@ -46,6 +51,10 @@ try {
     }
     Assert-Standard ($env:HTTP_PROXY -eq 'http://127.0.0.1:59999' -and $env:TZ -eq 'Asia/Tokyo' -and $env:CODEX_ASSISTANT_FIXTURE -eq 'private-fixture') 'Caller environment was not restored.'
     Assert-Standard ((Start-CodexStandardInstance).Status -eq 'opened' -and -not $script:requests[-1].Data.verify_only) 'Open did not use the official package request.'
+    $script:replyQueue.Enqueue('spawned')
+    $failed=$false
+    try{Start-CodexStandardInstance|Out-Null}catch{$failed=$true}
+    Assert-Standard $failed 'An old helper must not skip launch confirmation.'
     $requestsBefore=$script:requests.Count
     $script:replyQueue.Enqueue('entry_stale')
     $script:replyQueue.Enqueue('validated')

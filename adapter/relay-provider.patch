@@ -1,0 +1,30 @@
+diff --git a/codex-rs/model-provider-info/src/lib.rs b/codex-rs/model-provider-info/src/lib.rs
+index 9bf505d..b7e46c7 100644
+--- a/codex-rs/model-provider-info/src/lib.rs
++++ b/codex-rs/model-provider-info/src/lib.rs
+@@ -565,7 +565,11 @@ other non-default provider fields are not supported"
+     }
+ 
+     pub fn create_openai_provider(base_url: Option<String>) -> ModelProviderInfo {
++        let relay = std::env::var("CODEX_ASSISTANT_RETRY_URL")
++            .ok()
++            .filter(|value| value.starts_with("http://127.0.0.1:"));
++        let relayed = relay.is_some();
+         ModelProviderInfo {
+             name: OPENAI_PROVIDER_NAME.into(),
+-            base_url,
++            base_url: relay.or(base_url),
+             model_catalog_url: None,
+@@ -599,10 +603,10 @@ other non-default provider fields are not supported"
+             // Use global defaults for retry/timeout unless overridden in config.toml.
+             request_max_retries: None,
+             stream_max_retries: None,
+-            stream_idle_timeout_ms: None,
++            stream_idle_timeout_ms: relayed.then_some(31_536_000_000),
+             websocket_connect_timeout_ms: None,
+             requires_openai_auth: true,
+-            supports_websockets: true,
++            supports_websockets: !relayed,
+             supports_standalone_web_search: true,
+             capabilities: None,
+             project_id: None,

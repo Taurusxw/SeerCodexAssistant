@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-WRAPPER = Path(os.environ.get('ASSISTANT_WRAPPER_UNDER_TEST', ROOT / 'standalone-helper/target/release/capacity-runtime-v1/codex-overload-backend.exe'))
+WRAPPER = Path(os.environ.get('ASSISTANT_WRAPPER_UNDER_TEST', ROOT / 'standalone-helper/target/release/relay-runtime-v2/codex-overload-backend.exe'))
 
 
 class BackendRuntimeTests(unittest.TestCase):
@@ -19,6 +19,7 @@ class BackendRuntimeTests(unittest.TestCase):
         self.profile = Path(self.folder.name)
         self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith('CODEX_')}
         self.env['CODEX_HOME'] = str(self.profile)
+        self.env['CODEX_CAPACITY_RETRY'] = '1'  # inherited from an older launcher
         self.runtime = dict(schema_version=1, backend_cli=sys.executable, assistant_root=str(ROOT),
                             timezone='America/Los_Angeles', no_proxy='localhost,127.0.0.1,::1',
                             http_proxy='socks5h://127.0.0.1:45123',
@@ -69,7 +70,7 @@ class BackendRuntimeTests(unittest.TestCase):
                 self.assertEqual(values['CODEX_ASSISTANT_PROXY_PORT'], str(port))
                 self.assertEqual(values['TZ'], timezone)
                 self.assertEqual(values['CODEX_TIMEZONE'], timezone)
-                self.assertEqual(values['CODEX_CAPACITY_RETRY'], '1')
+                self.assertNotIn('CODEX_CAPACITY_RETRY', values)
                 for key in ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY']:
                     self.assertEqual(values[key], self.runtime['all_proxy'])
 

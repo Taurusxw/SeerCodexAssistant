@@ -1,7 +1,16 @@
 ﻿function Write-AssistantErrorEvent {
     param([string]$ProfileDir,[string]$ErrorText,[ValidateSet('启动与线路','维护修复','Chat 接入')][string]$Source='启动与线路')
     # Persist category/time/source only; exception text may contain credentials.
-    $category=if($Source -eq 'Chat 接入'){'tunnel'}elseif($ErrorText -match '(?i)at[ _]capacity|model[ _]overloaded'){'capacity'}elseif($ErrorText -match '(?i)timed?\s*out|timeout|超时'){'timeout'}elseif($ErrorText -match '(?i)(?:HTTP|status)\s*[=:]?\s*429\b|quota|rate.?limit'){'quota'}elseif($ErrorText -match '(?i)(?:HTTP|status)\s*[=:]?\s*40[13]\b|unauthorized|forbidden'){'auth'}elseif($ErrorText -match '(?i)tunnel|proxy|代理|隧道'){'tunnel'}elseif($ErrorText -match '(?i)connection|curl|TLS|EOF|连接'){'network'}elseif($ErrorText -match '(?i)cargo|git|adapter|build|编译|构建|后台'){'build'}elseif($ErrorText -match '(?i)sandbox|沙盒|工具'){'tool'}else{'other'}
+    $category=if($ErrorText -match '(?i)\b(?:HTTP(?: status)?|status(?: code)?)\s*[=:]?\s*40[13]\b|unauthorized|forbidden'){'auth'}
+        elseif($Source -eq 'Chat 接入'){'tunnel'}
+        elseif($ErrorText -match '(?i)at[ _]capacity|model[ _]overloaded'){'capacity'}
+        elseif($ErrorText -match '(?i)timed?\s*out|timeout|超时'){'timeout'}
+        elseif($ErrorText -match '(?i)(?:HTTP|status)\s*[=:]?\s*429\b|quota|rate.?limit'){'quota'}
+        elseif($ErrorText -match '(?i)tunnel|proxy|代理|隧道'){'tunnel'}
+        elseif($ErrorText -match '(?i)connection|curl|TLS|EOF|连接'){'network'}
+        elseif($ErrorText -match '(?i)cargo|git|adapter|build|编译|构建|后台'){'build'}
+        elseif($ErrorText -match '(?i)sandbox|沙盒|工具'){'tool'}
+        else{'other'}
     try{
         $path=Join-Path ([IO.Path]::GetFullPath($ProfileDir).TrimEnd('\')) 'assistant-instance\error-events.jsonl'
         $cursor=$path

@@ -19,9 +19,10 @@ def fingerprint():
     )]
     paths.extend((ROOT.parent / 'start-codex1.ps1', ROOT.parent / 'standalone-helper/src/main.rs'))
     paths.extend(ROOT.parent / name for name in (
-        'adapter/timezone-adapter.patch', 'adapter/build-adapter.ps1',
+        'adapter/timezone-adapter.patch', 'adapter/timezone-world-state-0.171.0-alpha.13.2.patch',
+        'adapter/build-adapter.ps1', 'adapter/sandbox-runtime.ps1',
         'standalone-helper/src/bin/codex-overload-backend.rs',
-        'standalone-helper/target/release/capacity-runtime-v1/codex-overload-backend.exe',
+        'standalone-helper/target/release/relay-runtime-v2/codex-overload-backend.exe',
         'third_party/codex-overload-fix/relay/relay.py',
     ))
     paths.extend(ROOT / 'vendor/mitmproxy_rs/mitmproxy-windows/redirector' / name

@@ -158,7 +158,6 @@ impl PluginRuntime {
             .env("CODEX_ASSISTANT_PROXY_PORT", self.proxy_port()?.to_string())
             .env("CODEX_SQLITE_HOME", required_path("CODEX_HOME")?)
             .env("CODEX_TIMEZONE", &self.timezone).env("TZ", &self.timezone)
-            .env("CODEX_CAPACITY_RETRY", "1")
             .env("HTTP_PROXY", &self.http_proxy).env("HTTPS_PROXY", &self.https_proxy)
             .env("ALL_PROXY", &self.all_proxy).env("NO_PROXY", &self.no_proxy);
         if self.sandbox_namespace.is_empty() {
@@ -181,7 +180,7 @@ fn run() -> Result<i32, String> {
     let model_command = args.iter().any(|arg| arg == "app-server" || arg == "exec" || arg == "review");
     let inspect_only = args.iter().any(|arg| arg == "--version" || arg == "-V" || arg == "--help" || arg == "-h");
     let mut backend = Command::new(&real_cli);
-    backend.args(&args).creation_flags(0x08000000)
+    backend.args(&args).env_remove("CODEX_CAPACITY_RETRY").creation_flags(0x08000000)
         .stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
     if let Some(runtime) = &plugin_runtime { runtime.apply(&mut backend)?; }
     if !model_command || inspect_only {
@@ -214,7 +213,7 @@ fn run() -> Result<i32, String> {
         let port = address.split('/').next().unwrap_or("").parse::<u16>().map_err(|_| "Invalid test upstream port")?;
         if port == 0 { return Err("Invalid test upstream port".into()); }
         relay.arg("--upstream").arg(&fixture);
-        relay.args(["--backoff-base", "0.02", "--backoff-max", "0.02"]);
+        relay.args(["--network-backoff-base", "0.02", "--network-backoff-max", "0.02"]);
     } else {
         let port = match &plugin_runtime {
             Some(runtime) => runtime.proxy_port()?,

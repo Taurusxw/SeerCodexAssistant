@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -31,9 +32,9 @@ class BackendEnvironmentTests(unittest.TestCase):
         self.root.children.return_value = [self.child]
         self.root.is_running.return_value = True
 
-    def inspect(self):
+    def inspect(self, copy_proof=""):
         with patch('instances.backend_env.psutil.Process', return_value=self.root):
-            return inspect_backend(1, self.profile, 45123, 'UTC')
+            return inspect_backend(1, self.profile, 45123, 'UTC', copy_proof)
 
     def basic(self):
         self.root_env['CODEX_ASSISTANT_LAUNCH_MODE'] = 'basic'
@@ -46,10 +47,52 @@ class BackendEnvironmentTests(unittest.TestCase):
         self.env.pop('CODEX_ASSISTANT_RETRY_URL')
         self.assertEqual(self.inspect()['Status'], 'mismatch')
 
+    def test_running_backend_with_legacy_capacity_retry_is_stale(self):
+        self.env['CODEX_CAPACITY_RETRY'] = '1'
+        self.assertEqual(self.inspect()['Mismatches'], [{'Pid': 2, 'Fields': ['CODEX_CAPACITY_RETRY']}])
+
     def test_basic_mode_accepts_official_backend(self):
         self.basic()
         state = self.inspect()
         self.assertEqual((state['Status'], state['Mode']), ('ready', 'basic'))
+
+    def test_basic_desktop_can_resolve_its_bundled_cli(self):
+        self.basic()
+        self.env.pop('CODEX_CLI_PATH')
+        for inherited in ({}, {'CODEX_CLI_PATH': ''}):
+            with self.subTest(inherited=inherited), patch.dict(self.root_env, inherited):
+                self.assertEqual(self.inspect()['Status'], 'ready')
+        self.child.exe.return_value = str(Path(self.cli).with_name('unrelated.exe'))
+        self.assertNotEqual(self.inspect()['Status'], 'ready')
+
+    def test_desktop_copy_must_match_the_bundled_cli(self):
+        self.basic()
+        self.env.pop('CODEX_CLI_PATH')
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, LOCALAPPDATA=folder):
+            bundled = Path(folder) / 'codex.exe'
+            image = Path(folder) / 'OpenAI/Codex/bin/0123456789abcdef/codex.exe'
+            image.parent.mkdir(parents=True)
+            bundled.write_bytes(b'version 1')
+            image.write_bytes(bundled.read_bytes())
+            self.root_env['CODEX_ASSISTANT_REAL_CLI'] = str(bundled)
+            self.child.exe.return_value = str(image)
+            state = self.inspect()
+            self.assertEqual(state['Status'], 'ready')
+            proof = state['VerifiedCopy']
+            with patch('instances.backend_env.hashlib.file_digest') as compare:
+                self.assertEqual(self.inspect(proof)['Status'], 'ready')
+                compare.assert_not_called()
+            other = Path(folder) / 'replacement.exe'
+            other.write_bytes(b'version 2')
+            other.replace(image)
+            self.assertNotEqual(self.inspect(proof)['Status'], 'ready')
+            self.child.exe.return_value = str(other)
+            other.write_bytes(bundled.read_bytes())
+            self.assertNotEqual(self.inspect(proof)['Status'], 'ready')
+            self.child.exe.return_value = str(image)
+            self.root_env['CODEX_ASSISTANT_SANDBOX_NAMESPACE'] = 'isolated'
+            image.write_bytes(bundled.read_bytes())
+            self.assertNotEqual(self.inspect(proof)['Status'], 'ready')
 
     def test_basic_mode_accepts_the_launchers_http_route(self):
         self.basic()
@@ -65,6 +108,8 @@ class BackendEnvironmentTests(unittest.TestCase):
         self.root_env['CODEX_ASSISTANT_SANDBOX_NAMESPACE'] = 'fixture'
         self.env.update(CODEX_ASSISTANT_SANDBOX_NAMESPACE='fixture', CODEX_ASSISTANT_PROXY_PORT='')
         self.assertEqual(self.inspect()['Status'], 'ready')
+        with patch.dict(self.env, CODEX_CLI_PATH=''):
+            self.assertEqual(self.inspect()['Status'], 'mismatch')
         self.env['CODEX_WINDOWS_REGISTERED_CORE'] = '1'
         self.assertEqual(self.inspect()['Status'], 'mismatch')
         self.env['CODEX_WINDOWS_REGISTERED_CORE'] = ''

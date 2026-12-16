@@ -3,46 +3,77 @@
     <ScrollViewer x:Name="ErrorStatisticsScroll" Style="{StaticResource PageScroll}">
       <StackPanel Margin="0,0,0,12">
         <TextBlock Text="异常日志" Style="{StaticResource PageTitle}" />
-        <TextBlock Text="统计警告和重试。连续的异常堆栈合并计数，同一任务可能有多条记录。" Style="{StaticResource PageIntro}" />
+        <TextBlock Text="按记录数显示前四类异常。点选卡片可查看最近出现时间和日志来源。" Style="{StaticResource PageIntro}" />
         <WrapPanel Margin="0,0,0,10">
           <TextBlock Text="时间范围" VerticalAlignment="Center" Margin="0,0,10,0" />
           <ComboBox x:Name="ErrorStatisticsRange" MinWidth="140" MinHeight="34" AutomationProperties.Name="异常日志统计时间范围">
             <ComboBoxItem Content="最近 3 小时" />
             <ComboBoxItem Content="最近 24 小时" />
           </ComboBox>
+          <TextBlock x:Name="ErrorStatisticsSummary" FontWeight="SemiBold" VerticalAlignment="Center" Margin="12,3,0,3" AutomationProperties.LiveSetting="Polite" />
         </WrapPanel>
-        <TextBlock x:Name="ErrorStatisticsSummary" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite" />
-        <TextBlock x:Name="ErrorStatisticsUpdated" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,4,0,10" />
-        <TextBlock x:Name="ErrorStatisticsNotes" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,8" AutomationProperties.LiveSetting="Polite" />
-        <ItemsControl x:Name="ErrorStatisticsList" AutomationProperties.Name="异常类型、记录条数和最近时间">
-          <ItemsControl.ItemTemplate>
-            <DataTemplate>
-              <Border Padding="12,9" Margin="0,0,0,7" Style="{StaticResource PanelCard}">
-                <Grid>
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                  </Grid.ColumnDefinitions>
-                  <StackPanel Margin="0,0,12,0">
-                    <TextBlock Text="{Binding Category}" FontWeight="SemiBold" />
-                    <TextBlock Text="{Binding Description}" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,4,0,0" />
-                    <TextBlock Text="{Binding Sources}" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,4,0,0" />
-                  </StackPanel>
-                  <StackPanel Grid.Column="1" HorizontalAlignment="Right">
-                    <TextBlock FontWeight="SemiBold" HorizontalAlignment="Right">
-                      <Run Text="{Binding Count}" />
-                      <Run Text=" 条" />
-                    </TextBlock>
-                    <TextBlock FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,4,0,0">
-                      <Run Text="最近：" />
-                      <Run Text="{Binding Latest}" />
-                    </TextBlock>
-                  </StackPanel>
-                </Grid>
-              </Border>
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
+        <ListBox x:Name="ErrorStatisticsList" Tag="2" SelectedValuePath="Category" Background="Transparent" BorderThickness="0" Padding="0"
+                 Margin="0,0,-6,0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                 AutomationProperties.Name="高频异常分类" KeyboardNavigation.DirectionalNavigation="Contained">
+          <ListBox.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="{Binding Tag, RelativeSource={RelativeSource AncestorType=ListBox}}" /></ItemsPanelTemplate></ListBox.ItemsPanel>
+          <ListBox.ItemContainerStyle>
+            <Style TargetType="ListBoxItem">
+              <Setter Property="Margin" Value="0,0,6,6" />
+              <Setter Property="Cursor" Value="Hand" />
+              <Setter Property="AutomationProperties.Name"><Setter.Value><MultiBinding StringFormat="{}{0}，{1} 条记录"><Binding Path="Category"/><Binding Path="Count"/></MultiBinding></Setter.Value></Setter>
+              <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocus}" />
+              <Setter Property="Template"><Setter.Value>
+                <ControlTemplate TargetType="ListBoxItem">
+                  <Border x:Name="Tile" CornerRadius="8" BorderThickness="1" BorderBrush="{DynamicResource LineBrush}" Background="{DynamicResource SurfaceBrush}" Padding="12,8">
+                    <ContentPresenter />
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Tile" Property="Background" Value="{DynamicResource HoverBrush}"/></Trigger>
+                    <Trigger Property="IsSelected" Value="True"><Setter TargetName="Tile" Property="Background" Value="{DynamicResource SelectedBrush}"/><Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </Setter.Value></Setter>
+            </Style>
+          </ListBox.ItemContainerStyle>
+          <ListBox.ItemTemplate><DataTemplate>
+            <StackPanel>
+              <DockPanel>
+                <Path DockPanel.Dock="Right" VerticalAlignment="Center" Margin="5,0,0,0" Data="M1,1 L4,4 L1,7" Stroke="{DynamicResource ControlLineBrush}" StrokeThickness="1.4" StrokeLineJoin="Round"/>
+                <TextBlock Text="{Binding Category}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap"/>
+              </DockPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
+                <TextBlock Text="{Binding Count}" FontFamily="Segoe UI" FontSize="25" FontWeight="SemiBold" Foreground="{DynamicResource InkBrush}"/>
+                <TextBlock Text="条" FontSize="11" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Bottom" Margin="5,0,0,4"/>
+              </StackPanel>
+            </StackPanel>
+          </DataTemplate></ListBox.ItemTemplate>
+        </ListBox>
+        <TextBlock x:Name="ErrorStatisticsEmpty" Text="所选时段没有异常记录。" Visibility="Collapsed" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,8"/>
+        <Border x:Name="ErrorCategoryDetail" Visibility="Collapsed" DataContext="{Binding SelectedItem, ElementName=ErrorStatisticsList}" Style="{StaticResource PanelCard}" Padding="12,8" Margin="0,0,0,6">
+          <StackPanel>
+            <TextBlock Text="{Binding Description}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <TextBlock Foreground="{DynamicResource MutedBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"><Run Text="最近出现　"/><Run Text="{Binding Latest, Mode=OneWay}"/><Run Text=" UTC"/></TextBlock>
+            <TextBlock Text="{Binding Sources, StringFormat='日志来源　{0}'}" Foreground="{DynamicResource MutedBrush}" FontSize="12" TextWrapping="Wrap"/>
+          </StackPanel>
+        </Border>
+        <TextBlock x:Name="ErrorStatisticsUpdated" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,2,0,0" />
+        <TextBlock x:Name="ErrorStatisticsNotes" FontSize="12" Foreground="{DynamicResource MutedBrush}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+        <Expander x:Name="RequestHistoryExpander" Header="请求记录" IsExpanded="False" Margin="0,8,0,0">
+        <StackPanel Margin="0,5,0,0">
+        <TextBlock Text="请求明细来自本实例在所选时段内的增强中转日志。原生异常计入上方统计。" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,3" />
+        <WrapPanel Margin="0,0,0,5">
+          <TextBox x:Name="RequestSearch" MinWidth="180" MinHeight="30" VerticalContentAlignment="Center" AutomationProperties.Name="按用途、状态或请求编号筛选" ToolTip="输入生图、改图、状态或请求编号，按回车筛选" />
+          <Button x:Name="RequestSearchButton" Content="筛选" Margin="6,0,0,0" Padding="10,4" />
+        </WrapPanel>
+        <TextBlock x:Name="RequestListInfo" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,4" />
+        <ListBox x:Name="RequestList" MaxHeight="148" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="请求时间、用途和状态">
+          <ListBox.ItemTemplate><DataTemplate>
+            <StackPanel Margin="3,2"><TextBlock Text="{Binding Summary}" TextWrapping="Wrap" /><TextBlock Text="{Binding Progress}" FontSize="12" Foreground="{DynamicResource MutedBrush}" /></StackPanel>
+          </DataTemplate></ListBox.ItemTemplate>
+        </ListBox>
+        <TextBox x:Name="RequestDetail" IsReadOnly="True" TextWrapping="Wrap" BorderThickness="0" Padding="3" Margin="0,3,0,10" AutomationProperties.Name="选中请求的阶段、编号和响应" />
+        </StackPanel>
+        </Expander>
       </StackPanel>
     </ScrollViewer>
   </TabItem>

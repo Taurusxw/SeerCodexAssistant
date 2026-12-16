@@ -15,6 +15,20 @@ function Get-CodexSandboxOwnership {
 function Get-CodexAdapterBuildIdentity {
     param([string]$Version,[string]$PatchPath,[string]$SandboxProfileDir)
     $hash=(Get-FileHash -LiteralPath $PatchPath -Algorithm SHA256).Hash.ToUpperInvariant()
+    $hashParts=@($hash)
+    $release=($Version -split '[-+]',2)[0] -as [version]
+    $currentLayout=$null -ne $release -and $release -ge [version]'0.173.0'
+    $patchDirectory=Split-Path -Parent $PatchPath
+    $variants=@()
+    if($Version -eq '0.171.0-alpha.13.2' -or $currentLayout){
+        $variants+=Join-Path $patchDirectory 'timezone-world-state-0.171.0-alpha.13.2.patch'
+    }
+    if($currentLayout){
+        $variants+=Join-Path $patchDirectory 'relay-provider.patch'
+    }
+    foreach($variant in $variants){
+        $hashParts+=(Get-FileHash -LiteralPath $variant -Algorithm SHA256 -ErrorAction Stop).Hash.ToUpperInvariant()
+    }
     $namespace='';$profile=''
     if($SandboxProfileDir){
         $namespaceScript=Join-Path $PSScriptRoot 'sandbox-namespace.py'
@@ -26,13 +40,16 @@ function Get-CodexAdapterBuildIdentity {
         if($namespace -notmatch '^[0-9a-f]{10}$' -or -not $profile){throw '实例沙盒标识无效。'}
         $scriptHash=(Get-FileHash -LiteralPath $namespaceScript -Algorithm SHA256).Hash.ToUpperInvariant()
         $networkHash=(Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'sandbox-offline-network.rs') -Algorithm SHA256).Hash.ToUpperInvariant()
+        $hashParts+=@($scriptHash,$networkHash,$profile)
+    }
+    if($hashParts.Count -gt 1){
         $algorithm=[Security.Cryptography.SHA256]::Create()
-        try {$hash=([BitConverter]::ToString($algorithm.ComputeHash([Text.Encoding]::UTF8.GetBytes($hash+"`n"+$scriptHash+"`n"+$networkHash+"`n"+$profile)))).Replace('-','')}
+        try {$hash=([BitConverter]::ToString($algorithm.ComputeHash([Text.Encoding]::UTF8.GetBytes($hashParts -join "`n")))).Replace('-','')}
         finally {$algorithm.Dispose()}
     }
     $patchId=$hash.Substring(0,12).ToLowerInvariant()
     $safeVersion=$Version -replace '[^A-Za-z0-9._+-]','_'
-    [pscustomobject]@{PatchSha256=$hash;PatchId=$patchId;AdapterKey=($safeVersion+'-p'+$patchId);SandboxNamespace=$namespace;SandboxProfile=$profile}
+    [pscustomobject]@{PatchSha256=$hash;PatchId=$patchId;AdapterKey=($safeVersion+'-p'+$patchId);SandboxNamespace=$namespace;SandboxProfile=$profile;TimeZonePatchVariants=$variants}
 }
 
 function Set-CodexSourceSandboxNamespace {

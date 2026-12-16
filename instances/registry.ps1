@@ -17,21 +17,27 @@ function Get-CodexAssistantRegistry {
     param([string]$StorePath)
     $path = Get-CodexAssistantStorePath $StorePath
     if (-not (Test-Path -LiteralPath $path)) {
-        return [pscustomobject]@{ schema_version=1; selected_id='codex1'; instances=@(Get-CodexAssistantPresetInstances) }
+        return [pscustomobject]@{ schema_version=1; selected_id='codex'; instances=@(Get-CodexAssistantPresetInstances) }
     }
     $registry = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($registry.schema_version -ne 1 -or -not @($registry.instances).Count -or @($registry.instances | Where-Object { $_.Id -eq $registry.selected_id }).Count -ne 1) { throw '实例登记文件无效，请检查 instances.json。' }
+    if ($registry.schema_version -ne 1 -or -not @($registry.instances).Count) { throw '实例登记文件无效，请检查 instances.json。' }
     $ids = @{}; $names = @{}
     foreach ($entry in $registry.instances) {
         if (-not $entry.Id -or -not $entry.Name -or -not $entry.ProfileDir -or $ids.ContainsKey([string]$entry.Id) -or $names.ContainsKey([string]$entry.Name)) { throw '实例登记包含缺失或重复的资料。' }
         $ids[[string]$entry.Id] = $true; $names[[string]$entry.Name] = $true
     }
+    $registry.instances = @(Get-CodexAssistantPresetInstances) + @(foreach ($entry in $registry.instances) {
+        if ($entry.Id -notin @('codex','codex1')) {
+            [pscustomobject]@{Id=$entry.Id;Name=$entry.Name;ProfileDir=$entry.ProfileDir;Kind='isolated'}
+        }
+    })
+    if ($registry.selected_id -notin @($registry.instances.Id)) { throw '实例登记中找不到上次选择，请检查 instances.json。' }
     return $registry
 }
 
 function Get-CodexAssistantInstances {
     param([string]$StorePath)
-    Get-CodexAssistantPresetInstances
+    (Get-CodexAssistantRegistry $StorePath).instances
 }
 
 function Get-CodexAssistantRegisteredInstances {
@@ -42,9 +48,7 @@ function Get-CodexAssistantRegisteredInstances {
 function Get-CodexAssistantSelectedInstance {
     param([string]$StorePath)
     $registry = Get-CodexAssistantRegistry $StorePath
-    $selected=@(Get-CodexAssistantPresetInstances|Where-Object Id -eq $registry.selected_id)
-    if (-not $selected.Count) { $selected=@(Get-CodexAssistantPresetInstances|Where-Object Id -eq 'codex1') }
-    $selected[0]
+    $registry.instances | Where-Object Id -eq $registry.selected_id
 }
 
 function Invoke-CodexAssistantRegistryWrite {
@@ -138,13 +142,11 @@ function Select-CodexAssistantInstance {
     Invoke-CodexAssistantRegistryWrite -NoWait $StorePath {
         param($path)
         $registry = Get-CodexAssistantRegistry $path
-        $entry = @(Get-CodexAssistantPresetInstances | Where-Object { $_.Id -eq $Id })
-        if ($entry.Count -ne 1) { throw '找不到要切换的实例。' }
-        # Register the two existing profiles without initializing or migrating either directory.
-        $registry.instances=@(Get-CodexAssistantPresetInstances)+@($registry.instances|Where-Object {$_.Id -notin @('codex','codex1')})
-        $registry.selected_id = $entry[0].Id
+        $entry = $registry.instances | Where-Object Id -eq $Id
+        if (-not $entry) { throw '找不到要切换的实例。' }
+        $registry.selected_id = $entry.Id
         Save-CodexAssistantRegistry $registry $path
-        $entry[0]
+        $entry
     }
 }
 
@@ -163,8 +165,8 @@ function Rename-CodexAssistantInstance {
 }
 
 function New-CodexAssistantInstance {
-    param([Parameter(Mandatory=$true)][string]$Name, [Parameter(Mandatory=$true)][string]$ProfileDir, [string]$StorePath)
-    Invoke-CodexAssistantRegistryWrite $StorePath {
+    param([Parameter(Mandatory=$true)][string]$Name, [Parameter(Mandatory=$true)][string]$ProfileDir, [string]$StorePath, [switch]$NoWait)
+    Invoke-CodexAssistantRegistryWrite -StorePath $StorePath -NoWait:$NoWait -Action {
         param($path)
         $registry = Get-CodexAssistantRegistry $path
         Assert-CodexAssistantInstanceName $Name $registry
@@ -177,7 +179,8 @@ function New-CodexAssistantInstance {
         $mutex = New-Object Threading.Mutex($false, (Get-CodexInstanceLockName $profile -Purpose Initialize))
         $held = $false; $createdDirectories = @(); $configPath = $null; $configText = $null
         try {
-            try { $held = $mutex.WaitOne([TimeSpan]::FromSeconds(30)) } catch [Threading.AbandonedMutexException] { $held = $true }
+            $wait=if($NoWait){[TimeSpan]::Zero}else{[TimeSpan]::FromSeconds(30)}
+            try { $held = $mutex.WaitOne($wait) } catch [Threading.AbandonedMutexException] { $held = $true }
             if (-not $held) { throw '另一个窗口正在创建此实例，请稍后重试。' }
             $null = Get-CodexAssistantSafeProfilePath $profile
             if ((Test-Path -LiteralPath $profile) -and @(Get-ChildItem -LiteralPath $profile -Force).Count) { throw '新实例需要新的或空的资料目录。' }

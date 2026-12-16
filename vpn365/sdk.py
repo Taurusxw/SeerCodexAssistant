@@ -13,7 +13,10 @@ import re
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 import uuid
+
+from vpn365 import core_paths
 
 ROOT=Path(__file__).resolve().parent
 PROJECT=ROOT.parent
@@ -46,16 +49,32 @@ class _CredentialCache:
             self.handle=None
 
 
-def installed_core() -> Path:
-    path=Path(os.environ.get('ProgramW6432',r'C:\Program Files'))/'365VPN/core.dll'
-    if not path.is_file():
+def _verified_core() -> tuple[Path, str]:
+    for path in core_paths():
+        if path.is_symlink() or path.is_junction():
+            raise ValueError('365VPN 内核位置需要核对，请恢复正常安装目录。')
+        if path.exists():
+            break
+    else:
         raise ValueError('未检测到 365VPN 内核，请先安装并登录 365VPN。')
-    if path.is_symlink() or path.is_junction():
+    if not path.is_file():
         raise ValueError('365VPN 内核位置需要核对，请恢复正常安装目录。')
     with path.open('rb') as stream:
         digest=hashlib.file_digest(stream,'sha256').hexdigest().upper()
-    if digest!=COMPATIBILITY['core_sha256']:
+    if digest not in _startup_versions(path):
         raise ValueError('365VPN 内核版本已变化，需要完成兼容验证后再使用此来源。')
+    return path, digest
+
+
+def _startup_versions(path: Path) -> dict[str, str]:
+    key = 'app_version_by_bridge_sha256' if path.name == '365vpn.dll' else 'app_version_by_core_sha256'
+    return COMPATIBILITY.get(key, {})
+
+
+def installed_core(expected_sha256: str | None = None) -> Path:
+    path, digest = _verified_core()
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise ValueError('365VPN 内核在准备线路时已更新，请刷新线路后重试。')
     return path
 
 
@@ -98,7 +117,7 @@ def reserved_ports(data_root: Path | None = None) -> set[int]:
 
 
 def _bootstrap() -> dict:
-    installed_core()
+    _, digest = _verified_core()
     cache=Path(os.environ['APPDATA'])/'365VPN/.config.dat'
     try:data=cache.read_bytes()
     except OSError as error:
@@ -106,7 +125,7 @@ def _bootstrap() -> dict:
     if not data or len(data)>8*1024*1024:
         raise ValueError('365VPN 登录缓存无效，请在原客户端刷新后重试。')
     return {'cache_b64':base64.b64encode(data).decode('ascii'),
-            'global_data_root':str(global_data_root().resolve()),'core_sha256':COMPATIBILITY['core_sha256']}
+            'global_data_root':str(global_data_root().resolve()),'core_sha256':digest}
 
 
 def prepare_worker(tag: str,port: int) -> dict:
@@ -175,15 +194,31 @@ class NativeCore:
         self._port_watch=ReservedPortWatch(self.global_root)
         self.port=None
         self._configure_environment()
-        self.core=ctypes.CDLL(str(installed_core()))
-        self.core.Startup.argtypes=[ctypes.c_char_p,ctypes.c_char_p]
+        digest = packet['core_sha256']
+        path = installed_core(digest)
+        library = ctypes.CDLL(str(path))
+        bridge = path.name == '365vpn.dll'
+        if bridge:
+            self.core = SimpleNamespace(
+                Startup=library.v365_Startup, Connect=library.v365_StartProxy,
+                GetCachedAppData=library.v365_GetCachedAppData, GetState=library.v365_GetProxyState,
+                Stop=library.v365_StopProxy, FreeCString=library.v365_FreeCString,
+                SetAllowLAN=library.v365_SetProxyAllowLAN, SetAllowIPv6=library.v365_SetProxyAllowIPv6,
+            )
+            library.v365_SetAppDirectory.argtypes = [ctypes.c_char_p]
+            library.v365_SetAppDirectory.restype = None
+        else:
+            self.core = library
+        self.core.Startup.argtypes=[ctypes.c_char_p] if bridge else [ctypes.c_char_p,ctypes.c_char_p]
         self.core.Startup.restype=None
         self.core.Connect.argtypes=[ctypes.c_char_p,ctypes.c_char_p,ctypes.c_uint32]
         self.core.Connect.restype=ctypes.c_void_p
-        for name in ('GetCachedAppData','GetState','Stop'):
+        for name in ('GetCachedAppData','GetState'):
             function=getattr(self.core,name)
             function.argtypes=[]
             function.restype=ctypes.c_void_p
+        self.core.Stop.argtypes = []
+        self.core.Stop.restype = None if bridge else ctypes.c_void_p
         self.core.FreeCString.argtypes=[ctypes.c_void_p]
         self.core.FreeCString.restype=None
         for name in ('SetAllowLAN','SetAllowIPv6'):
@@ -191,10 +226,20 @@ class NativeCore:
             function.argtypes=[ctypes.c_bool]
             function.restype=None
         self._cache=_CredentialCache(root/'.config.dat',data)
-        options={'screenWidth':100,'screenHeight':100,'appVersion':COMPATIBILITY['app_version'],'language':'zh'}
-        self.core.Startup(str(root).encode(),base64.b64encode(json.dumps(options).encode())[::-1])
-        self.core.SetAllowLAN(False)
-        self.core.SetAllowIPv6(False)
+        options={'screenWidth':100,'screenHeight':100,'appVersion':_startup_versions(path)[digest],'language':'zh'}
+        encoded = base64.b64encode(json.dumps(options).encode())[::-1]
+        root_utf8 = str(root).encode()
+        try:
+            if bridge:
+                library.v365_SetAppDirectory(root_utf8)
+                self.core.Startup(encoded)
+            else:
+                self.core.Startup(root_utf8, encoded)
+            self.core.SetAllowLAN(False)
+            self.core.SetAllowIPv6(False)
+        except Exception:
+            self._cache.close()
+            raise
 
     def _configure_environment(self):
         for name in list(os.environ):

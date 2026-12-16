@@ -254,6 +254,25 @@ class SyncTests(unittest.TestCase):
         self.assertEqual((helper / "cockpit-upstream.json").read_bytes(), original_manifest)
         self.assertFalse((helper / "package-launcher-previous.json").exists())
 
+    def test_review_covers_changed_companion_files_for_exact_revisions(self):
+        helper = self.update_fixture()
+        self.write(self.repo, self.windows, b"reviewed registration change\n")
+        self.commit("companion update")
+        report, stage = self.prepared("reviewed")
+        review = {
+            "baseline_commit": report["Baseline"],
+            "upstream_commit": report["Latest"],
+            "reviewed_paths": {self.windows: "Registration is owned by the fixture host."},
+        }
+        with patch.object(updater, "run_logged", side_effect=self.fake_builder()):
+            with self.assertRaises(updater.ReviewRequired):
+                updater.update(helper, self.manifest, report, stage, review={**review, "upstream_commit": "stale"})
+            with self.assertRaises(updater.ReviewRequired):
+                updater.update(helper, self.manifest, report, stage, review={**review, "reviewed_paths": {}})
+            result = updater.update(helper, self.manifest, report, stage, review=review)
+        self.assertEqual(result["Status"], "updated")
+        self.assertEqual(json.loads((stage / "review.json").read_text(encoding="utf-8")), review)
+
     def test_existing_license_copy_edit_is_preserved(self):
         helper = self.update_fixture()
         self.write(helper, "cockpit-upstream/README.upstream.md", b"local license notes\n")

@@ -4,7 +4,7 @@
 
 mod cockpit_package_launcher;
 mod instance_launch;
-use instance_launch::{codex_manifest_app_id, spawn_child};
+use instance_launch::{codex_manifest_app_id, spawn_claimed_child, spawn_suspended_child};
 
 fn main() {
     std::process::exit(cockpit_package_launcher::try_run().unwrap_or(2));

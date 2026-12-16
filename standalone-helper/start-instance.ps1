@@ -68,18 +68,12 @@ try {
         env = $envPairs; codex_home = $ProfileDir; app_user_data_dir = $ElectronDataDir
         result_path = $receiptPath; nonce = $token; verify_only = (-not $Start)
     }
-    $json = ConvertTo-Json -InputObject $request -Depth 8 -Compress
-    $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
-    if ($payload.Length -gt 30000) { throw 'Package launch payload exceeds the helper limit.' }
-    Invoke-CommandInDesktopPackage -PackageFamilyName $package.PackageFamilyName -AppId $app[0].Id -PreventBreakaway -Command $helper -Args "--codex-instance-launch $payload" | Out-Null
-    $deadline = [DateTime]::UtcNow.AddSeconds(10)
-    while (-not (Test-Path -LiteralPath $receiptPath) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 50 }
-    if (-not (Test-Path -LiteralPath $receiptPath)) { throw 'No launch receipt was returned; inspect the instance before retrying.' }
-    $receipt = Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($receipt.nonce -ne $token) { throw 'Unexpected launch receipt.' }
-    if ((-not $Start -and $receipt.reply.status -ne 'validated') -or ($Start -and $receipt.reply.status -ne 'spawned')) { throw "Package helper failed: $($receipt.reply.status) $($receipt.reply.message)" }
-    [pscustomobject]@{ Status=$receipt.reply.status; Profile=$ProfileDir; Timezone=$TimeZone; Proxy="127.0.0.1:$ProxyPort"; Pid=$receipt.reply.pid }
+    $reply = Invoke-CodexPackageRequest -Request $request -Helper $helper
+    if ((-not $Start -and $reply.status -ne 'validated') -or ($Start -and $reply.status -ne 'spawned')) { throw "Package helper failed: $($reply.status) $($reply.message)" }
+    [pscustomobject]@{ Status=$reply.status; Profile=$ProfileDir; Timezone=$TimeZone; Proxy="127.0.0.1:$ProxyPort"; Pid=$reply.pid }
 } finally {
-    if (Test-Path -LiteralPath $receiptPath) { Remove-Item -LiteralPath $receiptPath -Force }
+    foreach ($file in @($receiptPath,[IO.Path]::ChangeExtension($receiptPath,'pending'))) {
+        if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }
+    }
     if (Test-Path -LiteralPath $receiptDir) { Remove-Item -LiteralPath $receiptDir -Force -ErrorAction SilentlyContinue }
 }

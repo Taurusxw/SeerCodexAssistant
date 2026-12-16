@@ -11,8 +11,7 @@ def validate_storage(profile: Path) -> None:
     config_path = profile / 'config.toml'
     if not config_path.is_file():
         return
-    with config_path.open('rb') as stream:
-        config = tomllib.load(stream)
+    config = tomllib.loads(config_path.read_text(encoding='utf-8-sig'))
     configured = config.get('sqlite_home')
     if configured is None:
         return

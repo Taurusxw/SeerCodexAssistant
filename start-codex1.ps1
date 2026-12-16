@@ -4,6 +4,7 @@
     [string]$ProxyAccountId,
     [switch]$PrepareOnly,
     [switch]$Basic,
+    [Alias('Enhanced')][switch]$UseEnhanced,
     [string]$EnvironmentId,
     [string]$ProfileDir = (Join-Path $env:USERPROFILE '.codex1')
 )
@@ -11,11 +12,84 @@
 $ErrorActionPreference = 'Stop'
 if ($Start -and $PrepareOnly) { throw 'Start and PrepareOnly cannot be combined.' }
 if ($Basic -and $PrepareOnly) { throw 'Basic and PrepareOnly cannot be combined.' }
+if ($UseEnhanced -or $PrepareOnly) { throw '当前启动入口使用保底模式。请省略增强启动和编译准备参数。' }
+$preferBasic = $true
 . (Join-Path $PSScriptRoot 'launcher-core.ps1')
+if ($script:CodexAssistantPortableRoot -and $UseEnhanced) { throw '便携版使用官方基础后台。' }
 if($script:CodexAssistantPortableRoot -and ($EnvironmentId -eq 'portable-native' -or (-not $EnvironmentId -and -not $PrepareOnly -and -not $ProxyAccountId))){
     Start-PortableNativeCodex -ProfileDir $ProfileDir -Start:$Start
     return
 }
+
+function Remove-CodexPublishedRuntimeConfig {
+    param([string]$Path,[string]$ExpectedHash,[string]$Displaced)
+    try {
+        [IO.File]::Move($Path,$Displaced)
+    } catch [IO.FileNotFoundException] {
+        return $false
+    }
+    $owned=$false
+    try {
+        $owned=(Get-FileHash -LiteralPath $Displaced).Hash -ceq $ExpectedHash
+        return $owned
+    } finally {
+        if($owned){
+            [IO.File]::Delete($Displaced)
+        }else{
+            try {
+                [IO.File]::Move($Displaced,$Path)
+            } catch [IO.IOException] {
+                if(-not [IO.File]::Exists($Path)){throw}
+                Write-Warning "运行配置在发布期间被更新，移出的文件保存在 $Displaced。" -WarningAction Continue
+            }
+        }
+    }
+}
+
+function Update-CodexPublishedRuntimeConfig {
+    param([string]$Path,[string]$ExpectedHash,[string]$Replacement,[string]$Displaced)
+    if(-not [IO.File]::Exists($Path) -or (Get-FileHash -LiteralPath $Path).Hash -cne $ExpectedHash){return $false}
+    if(-not $Replacement){return (Remove-CodexPublishedRuntimeConfig $Path $ExpectedHash $Displaced)}
+    $prepared=$Displaced+'.replacement'
+    [IO.File]::Copy($Replacement,$prepared)
+    try {
+        $incoming=$prepared
+        $replacementHash=(Get-FileHash -LiteralPath $prepared).Hash
+        $incomingHash=$replacementHash
+        for($attempt=0;$attempt -lt 3;$attempt++){
+            $saved=if($attempt){$Displaced+'.restore-'+$attempt}else{$Displaced}
+            try {
+                [IO.File]::Replace($incoming,$Path,$saved)
+            } catch [IO.FileNotFoundException] {
+                if([IO.File]::Exists($Path)){throw}
+                if($attempt){Write-Warning "并发修改的运行配置保存在 $incoming。" -WarningAction Continue}
+                return $false
+            }
+            $savedHash=(Get-FileHash -LiteralPath $saved).Hash
+            if($savedHash -ceq $ExpectedHash){
+                if(-not $attempt -or $savedHash -ceq $replacementHash){[IO.File]::Delete($saved)}
+                if(-not $attempt){[IO.File]::Delete($Replacement)}
+                return (-not $attempt)
+            }
+            # A writer raced the comparison. Restore what the replacement actually saved
+            # only while the current contents are still the ones this operation published.
+            if(-not [IO.File]::Exists($Path) -or (Get-FileHash -LiteralPath $Path).Hash -cne $incomingHash){
+                Write-Warning "并发修改的运行配置保存在 $saved。" -WarningAction Continue
+                return $false
+            }
+            $ExpectedHash=$incomingHash
+            $incoming=$saved
+            $incomingHash=$savedHash
+        }
+        Write-Warning "运行配置仍有并发修改，最近一次取代的版本保存在 $incoming。" -WarningAction Continue
+        return $false
+    } finally {
+        if([IO.File]::Exists($prepared)){[IO.File]::Delete($prepared)}
+    }
+}
+
+$explicitZone = $PSBoundParameters.ContainsKey('TimeZone') -and $TimeZone
+if ($explicitZone) { Assert-Codex1TimeZone -Value $TimeZone }
 $initialPackage=Get-CodexDesktopPackage
 $profileDir = [IO.Path]::GetFullPath($ProfileDir).TrimEnd('\')
 $layout = Get-Codex1InstanceLayout -ProfileDir $profileDir -DesktopPackage $initialPackage
@@ -46,7 +120,7 @@ if ($legacyMode) {
     $dataDir = $layout.AppDataDir
 }
 $suiteSession = $null
-$suiteAttached = $false
+$runtimeCommitted=$false
 $launchMutex = $null
 $hasLaunchMutex = $false
 if ($Start) {
@@ -68,6 +142,11 @@ if ($Start) {
 }
 try {
 if ($Start) { Assert-Codex1InstanceStopped -Layout $layout }
+$initialPlan=$null
+if ($EnvironmentId -and -not $PrepareOnly) {
+    # Normal launches only read the adapter cache. Check it before opening a VPN session.
+    $initialPlan=Get-CodexLaunchPlan -ProfileDir $profileDir -TimeZone $TimeZone -Basic:$preferBasic -Package $initialPackage -PrepareRequiredSandbox:$Start -EnvironmentId $EnvironmentId
+}
 Write-Progress -Id 10 -Activity '启动环境' -Status '核验独立线路与出口时区' -PercentComplete -1
 if ($EnvironmentId) {
     if ($PrepareOnly) { throw 'Clash 套装使用桌面启动入口；严格网络候选入口仍沿用原有兼容检查。' }
@@ -88,7 +167,7 @@ if ($EnvironmentId) {
         if ($matching.Count -ne 1 -or ($profileProxy -and $matching[0].Substring($key.Length + 1).Trim() -ine $profileProxy)) { throw "$key in the instance .env does not match its Cockpit proxy." }
     }
 }
-if(-not $suiteSession){Assert-Codex1TimeZone -Value $TimeZone}
+if(-not $suiteSession -and -not $explicitZone){Assert-Codex1TimeZone -Value $TimeZone}
 if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) { throw 'Standalone package launcher was not found.' }
 $transactionId=[Guid]::NewGuid().ToString('N')
 $receiptDir=Join-Path ([IO.Path]::GetTempPath()) ('codex1-zone-'+$transactionId)
@@ -96,25 +175,21 @@ $receiptDir=Join-Path ([IO.Path]::GetTempPath()) ('codex1-zone-'+$transactionId)
 $receiptPaths=[Collections.Generic.List[string]]::new()
 $runtimeConfigTemp=if($Start){"$runtimeConfigPath.$transactionId.tmp"}else{Join-Path $receiptDir 'codex1-runtime.json'}
 $runtimeBackup=$runtimeConfigTemp+'.previous'
-$runtimeCommitted=$false
-$runtimePublished=$false
+$runtimeDisplaced=$runtimeConfigTemp+'.displaced'
+$runtimePublishedHash=$null
 $reply=$null
 $rollbackIdentity=$null
+$backendPending=$false
 $layoutPackage=$initialPackage
 try {
     for($attempt=0;$attempt -lt 2;$attempt++){
-        $buildEnvironment = @{}
-        try {
-            foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'CARGO_HTTP_PROXY')) {
-                $buildEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-                $value = if ($name -eq 'NO_PROXY') { 'localhost,127.0.0.1,::1' } else { "http://127.0.0.1:$port" }
-                [Environment]::SetEnvironmentVariable($name, $value, 'Process')
-            }
-            $launchPlan = Get-CodexLaunchPlan -ProfileDir $profileDir -TimeZone $TimeZone -Basic:$Basic -AllowBuild:$PrepareOnly
-        } finally {
-            foreach ($name in $buildEnvironment.Keys) {
-                $value=if($null -eq $buildEnvironment[$name]){[NullString]::Value}else{$buildEnvironment[$name]}
-                [Environment]::SetEnvironmentVariable($name, $value, 'Process')
+        if ($attempt -eq 0 -and $initialPlan) {
+            $launchPlan=$initialPlan
+        } elseif ($suiteSession) {
+            $launchPlan = Get-CodexLaunchPlan -ProfileDir $profileDir -TimeZone $TimeZone -Basic:$preferBasic -Package $initialPackage -PrepareRequiredSandbox:$Start -EnvironmentId $EnvironmentId -ProxyPort $port
+        } else {
+            $launchPlan = Invoke-CodexBuildWithProxy -Port $port -Action {
+                Get-CodexLaunchPlan -ProfileDir $profileDir -TimeZone $TimeZone -Basic:$preferBasic -AllowBuild:$PrepareOnly -Package $initialPackage
             }
         }
         $package=$launchPlan.Package
@@ -139,7 +214,7 @@ try {
         if($Start){
             Assert-Codex1InstanceStopped -Layout $layout
             if($attempt -eq 0){
-                if(-not $legacyMode){
+                if(-not $legacyMode -and $layout.Kind -ne 'standard'){
                     $layout=Initialize-Codex1IndependentInstance -ProfileDir $profileDir
                     $dataDir=$layout.AppDataDir
                 }
@@ -175,18 +250,22 @@ try {
         $utf8 = New-Object System.Text.UTF8Encoding($false)
         [IO.File]::WriteAllText($runtimeConfigTemp, $runtimeJson, $utf8)
         if($Start){
-            if([IO.File]::Exists($runtimeConfigPath)){
-                $backup=if($runtimePublished){[NullString]::Value}else{$runtimeBackup}
-                [IO.File]::Replace($runtimeConfigTemp,$runtimeConfigPath,$backup)
+            $nextHash=(Get-FileHash -LiteralPath $runtimeConfigTemp).Hash
+            if($runtimePublishedHash){
+                if(-not (Update-CodexPublishedRuntimeConfig $runtimeConfigPath $runtimePublishedHash $runtimeConfigTemp $runtimeDisplaced)){
+                    throw '运行配置在启动期间已被修改，请检查配置后重试。'
+                }
+            }elseif([IO.File]::Exists($runtimeConfigPath)){
+                [IO.File]::Replace($runtimeConfigTemp,$runtimeConfigPath,$runtimeBackup)
             }else{
                 [IO.File]::Move($runtimeConfigTemp,$runtimeConfigPath)
             }
-            $runtimePublished=$true
+            $runtimePublishedHash=$nextHash
         }
         $envPairs = @(
             ,@('CODEX_SQLITE_HOME',$profileDir)
             ,@('CODEX_TIMEZONE',$(if($enhanced){$TimeZone}else{''}))
-            ,@('CODEX_CAPACITY_RETRY',$(if($enhanced){'1'}else{''}))
+            ,@('CODEX_CAPACITY_RETRY','')
             ,@('TZ',$(if($enhanced){$TimeZone}else{''}))
             ,@('CODEX_CLI_PATH',$launchRuntime.LaunchCli)
             ,@('CODEX_ASSISTANT_LAUNCH_MODE',$launchRuntime.Mode)
@@ -227,6 +306,7 @@ try {
         $reply=Invoke-CodexPackageRequest -Request $request -Helper $helper
         if($reply.status -eq 'entry_stale'){
             if($attempt -or $PrepareOnly){throw 'Codex 安装入口在启动期间已变化，请刷新后重试。'}
+            $initialPackage=Get-CodexDesktopPackage
             continue
         }
         $expected=if($Start){'spawned'}else{'validated'}
@@ -235,19 +315,20 @@ try {
     }
     if ($Start) {
         Write-Progress -Id 10 -Activity '启动环境' -Status '确认实际进程、资料目录与代理' -PercentComplete 98
-        $verification=@{ProfileDir=$profileDir;ProcessId=$reply.pid;ProxyPort=$port;ExpectedDesktop=$dataDir}
+        $null=Assert-Codex1LaunchedProcess -ProfileDir $profileDir -ProcessId $reply.pid -ProxyPort $port -ExpectedDesktop $dataDir -RollbackIdentity ([ref]$rollbackIdentity) -LaunchRequestedAt $launchRequestedAt -ExpectedExecutable $exe
         if ($suiteSession) {
-            $verification.RollbackIdentity=[ref]$rollbackIdentity
-            $verification.LaunchRequestedAt=$launchRequestedAt
-            $verification.ExpectedExecutable=$exe
+            Connect-Codex1EnvironmentOwner -ProfileDir $suiteSession.ProfileDir -SessionId $suiteSession.SessionId -OwnerPid $reply.pid
         }
-        $null = Assert-Codex1LaunchedProcess @verification
+        Write-Progress -Id 10 -Activity '启动环境' -Status '核对模型后台与工具环境' -PercentComplete 99
+        try {
+            Assert-Codex1BackendEnvironment -RootProcessId $reply.pid -ProfileDir $profileDir -ProxyPort $port -TimeZone $TimeZone
+        } catch {
+            if($_.FullyQualifiedErrorId -notlike 'CodexBackendPending*'){throw}
+            $backendPending=$true
+        }
+        $runtimeCommitted=$true
+        Start-CodexInstanceTaskbar -Layout $layout -ProcessId $reply.pid
     }
-    if ($Start -and $suiteSession) {
-        Connect-Codex1EnvironmentOwner -ProfileDir $suiteSession.ProfileDir -SessionId $suiteSession.SessionId -OwnerPid $reply.pid
-        $suiteAttached = $true
-    }
-    $runtimeCommitted = [bool]$Start
     if ($fixOfficeCache) {
         try {
             $officeState = Join-Path $profileDir 'assistant-instance\office-attachment-cache.json'
@@ -258,11 +339,8 @@ try {
             Write-Warning ("Office 附件缓存修复启动失败：" + $_.Exception.Message)
         }
     }
-    if ($Start) {
-        Write-Progress -Id 10 -Activity '启动环境' -Status '核对模型后台与工具环境' -PercentComplete 99
-        Assert-Codex1BackendEnvironment -RootProcessId $reply.pid -ProfileDir $profileDir -ProxyPort $port -TimeZone $TimeZone
-    }
-    Write-Progress -Id 10 -Activity '启动环境' -Status '启动环境已就绪' -Completed
+    $launchStatus=if($backendPending){'pending'}else{$reply.status}
+    Write-Progress -Id 10 -Activity '启动环境' -Completed
     if ($PrepareOnly) {
         [pscustomobject]@{
             Status = 'validated'; Timezone = $TimeZone; Version = $version
@@ -275,7 +353,7 @@ try {
         return
     }
         [pscustomobject]@{
-            Status=$reply.status; Timezone=$TimeZone; Version=$version
+            Status=$launchStatus; Timezone=$TimeZone; Version=$version
             AdapterStatus=$launchRuntime.AdapterStatus; LaunchMode=$launchRuntime.Mode; FallbackReason=$launchRuntime.Reason
             ProfileDir=$profileDir
             ProxyAccountId=$selectedProxyAccountId; Proxy="127.0.0.1:$port"; Pid=$reply.pid
@@ -288,27 +366,26 @@ try {
         }
 } finally {
     try {
-        if ($Start -and $suiteSession -and -not $runtimeCommitted -and $reply -and $reply.status -eq 'spawned') {
+        if ($Start -and -not $runtimeCommitted -and $reply -and $reply.status -eq 'spawned') {
             $closed=$false
             if ($rollbackIdentity) {
                 try {
-                    $close=Close-Codex1Instance -ProfileDir $profileDir -Force -ForceTargets @($rollbackIdentity)
-                    $closed=$close.Status -in @('closed','not_running')
+                    $closed=Stop-Codex1LaunchedProcess -Layout $layout -Identity $rollbackIdentity
                 } catch {
                     # Continue restoring the runtime and releasing this launch's proxy.
                 }
             }
             if (-not $closed) { Write-Warning '未能确认本次启动的进程已退出，请刷新实例状态。' -WarningAction Continue }
         }
-        if($runtimePublished -and -not $runtimeCommitted){
-            if([IO.File]::Exists($runtimeBackup)){
-                if([IO.File]::Exists($runtimeConfigPath)){
-                    [IO.File]::Replace($runtimeBackup,$runtimeConfigPath,[NullString]::Value)
-                }else{
-                    [IO.File]::Move($runtimeBackup,$runtimeConfigPath)
+        if($runtimePublishedHash -and -not $runtimeCommitted){
+            $replacement=if([IO.File]::Exists($runtimeBackup)){$runtimeBackup}
+            try {
+                if(-not (Update-CodexPublishedRuntimeConfig $runtimeConfigPath $runtimePublishedHash $replacement $runtimeDisplaced)){
+                    $backupNote=if($replacement){" 启动前配置保存在 $replacement。"}
+                    Write-Warning ('运行配置已被外部修改，保留当前状态。'+$backupNote) -WarningAction Continue
                 }
-            }else{
-                [IO.File]::Delete($runtimeConfigPath)
+            } catch {
+                Write-Warning ("无法恢复启动前的运行配置："+$_.Exception.Message) -WarningAction Continue
             }
         }
     } finally {
@@ -326,7 +403,10 @@ try {
 }
 } finally {
     try {
-        if ($suiteSession -and -not $suiteAttached) { Stop-Codex1Environment -ProfileDir $suiteSession.ProfileDir -SessionId $suiteSession.SessionId }
+        if ($suiteSession -and -not $runtimeCommitted) {
+            try { Stop-Codex1Environment -ProfileDir $suiteSession.ProfileDir -SessionId $suiteSession.SessionId }
+            catch { Write-Warning ('无法停止本次启动的线路：'+$_.Exception.Message) -WarningAction Continue }
+        }
     } finally {
         if ($hasLaunchMutex) {
             try { $launchMutex.ReleaseMutex() } catch { }

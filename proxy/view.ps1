@@ -46,12 +46,11 @@ function Get-CodexLauncherSavedView {
             $rows+=New-CodexLauncherSavedRegion $id
         }
     }
-    $selected=if($view.selected_id){$view.selected_id}elseif($state.selected_id){$state.selected_id}else{'ea-us'}
+    $selected=if($view){$view.selected_id}elseif($state.selected_id){$state.selected_id}else{'ea-us'}
     $source=if($view.source -in @('clash','365vpn')){$view.source}elseif($selected -like '365vpn-*'){'365vpn'}else{'clash'}
     $region=if($view.region_id){$view.region_id}elseif($selected -like '365vpn-*'){$selected}else{'365vpn-us'}
-    if (-not @($rows|Where-Object { $_.EnvironmentId -eq $selected -and $(if($_.EnvironmentId -like '365vpn-*'){'365vpn'}else{'clash'}) -eq $source }).Count) {
-        $selected=if($source -eq '365vpn'){$region}else{'ea-us'}
-    }
+    $clash=if($view.clash_id){$view.clash_id}elseif($source -eq 'clash' -and $selected -notlike '365vpn-*'){$selected}
+    $selected=if($source -eq '365vpn'){$region}else{$clash}
     $candidates=@($rows | ForEach-Object {
         $id=$_.EnvironmentId
         $saved=$state.environments.PSObject.Properties[$id].Value
@@ -69,17 +68,18 @@ function Get-CodexLauncherSavedView {
         }
     })
     $version=if($view.version -match '^[0-9][A-Za-z0-9._+-]*$'){[string]$view.version}else{''}
-    [pscustomobject]@{Candidates=$candidates;SelectedId=$selected;Source=$source;RegionId=$region;Version=$version;HasSavedCatalog=$hasCatalog}
+    [pscustomobject]@{Candidates=$candidates;SelectedId=$selected;Source=$source;ClashId=$clash;RegionId=$region;Version=$version;HasSavedCatalog=$hasCatalog}
 }
 
 function Save-CodexLauncherView {
-    param([Parameter(Mandatory=$true)][string]$ProfileDir,[string]$SelectedId,[string]$Source,[string]$RegionId,[string]$Version)
+    param([Parameter(Mandatory=$true)][string]$ProfileDir,[string]$SelectedId,[string]$Source,[string]$RegionId,[string]$Version,[string]$ClashId)
     $profile=[IO.Path]::GetFullPath($ProfileDir).TrimEnd('\')
     $root=Join-Path $profile 'clash-runtime'
     [void][IO.Directory]::CreateDirectory($root)
     $path=Join-Path $root 'launcher-view.json'
     $pending=$path+'.'+[Guid]::NewGuid().ToString('N')+'.pending'
-    $data=[ordered]@{schema_version=1;profile_dir=$profile;selected_id=$SelectedId;source=$Source;region_id=$RegionId;version=$Version}
+    if($Source -eq 'clash' -and $SelectedId){$ClashId=$SelectedId}
+    $data=[ordered]@{schema_version=1;profile_dir=$profile;selected_id=$SelectedId;source=$Source;clash_id=$ClashId;region_id=$RegionId;version=$Version}
     try {
         [IO.File]::WriteAllText($pending,($data|ConvertTo-Json),(New-Object Text.UTF8Encoding($false)))
         if([IO.File]::Exists($path)){[IO.File]::Replace($pending,$path,[NullString]::Value)}else{[IO.File]::Move($pending,$path)}

@@ -1,7 +1,18 @@
 ﻿function Reset-LauncherErrorStatistics {
     $script:errorStatisticsGeneration++
+    if($script:errorFilterProfile -ne $script:activeInstance.ProfileDir){
+        $script:errorFilterProfile=$script:activeInstance.ProfileDir
+        $script:errorRequestFilter=''
+        $script:errorStatisticsWindow.FindName('RequestSearch').Text=''
+    }
     $script:errorStatisticsNextRead=[datetime]::MinValue
+    $script:errorStatisticsHasResult=$false
+    $script:errorRequestRows=@()
     $script:errorStatisticsWindow.FindName('ErrorStatisticsList').ItemsSource=$null
+    $script:errorStatisticsWindow.FindName('ErrorStatisticsEmpty').Visibility='Collapsed'
+    $script:errorStatisticsWindow.FindName('RequestList').ItemsSource=$null
+    $script:errorStatisticsWindow.FindName('RequestDetail').Text=''
+    $script:errorStatisticsWindow.FindName('RequestListInfo').Text=''
     $script:errorStatisticsWindow.FindName('ErrorStatisticsSummary').Text="正在读取 $($script:activeInstance.Name) 的异常日志…"
     $script:errorStatisticsWindow.FindName('ErrorStatisticsNotes').Text=''
     $script:errorStatisticsWindow.FindName('ErrorStatisticsUpdated').Text=''
@@ -10,13 +21,49 @@
     }
 }
 
+function Update-LauncherRequestList {
+    if(-not $script:errorStatisticsHasResult){return}
+    $window=$script:errorStatisticsWindow
+    $list=$window.FindName('RequestList')
+    $selected=$list.SelectedValue
+    $items=[Collections.Generic.List[object]]::new()
+    $filter=$script:errorRequestFilter
+    $count=0
+    foreach($row in $script:errorRequestRows){
+        if($filter -and $row.SearchText.IndexOf($filter,[StringComparison]::OrdinalIgnoreCase) -lt 0){continue}
+        $count++
+        if($items.Count -lt 80){$items.Add($row)}
+    }
+    $list.ItemsSource=$items
+    if($selected){$list.SelectedValue=$selected}
+    if($list.SelectedIndex -lt 0 -and $items.Count){$list.SelectedIndex=0}
+    $window.FindName('RequestDetail').Text=[string]$list.SelectedItem.Detail
+    $total=$script:errorRequestRows.Count
+    $window.FindName('RequestListInfo').Text=if(-not $total){
+        '所选时段暂无中转请求记录。'
+    }elseif(-not $count){
+        "共 $total 个中转请求，没有匹配项。"
+    }elseif($filter){
+        "共 $total 个中转请求，匹配 $count 个，显示 $($items.Count) 个。进行中的请求在前，时间为 UTC。"
+    }else{
+        "共 $total 个中转请求，显示 $($items.Count) 个。进行中的请求在前，时间为 UTC。"
+    }
+}
+
 function Apply-LauncherErrorStatistics {
     param($State)
     if($State.ProfileDir -ine $script:activeInstance.ProfileDir){return}
     $window=$script:errorStatisticsWindow
-    $window.FindName('ErrorStatisticsList').ItemsSource=@($State.Rows)
+    $cards=$window.FindName('ErrorStatisticsList')
+    $category=$cards.SelectedValue
+    $cards.ItemsSource=@($State.Rows | Where-Object {$_.Count -gt 0} | Select-Object -First 4)
+    if($category){$cards.SelectedValue=$category}
+    $script:errorStatisticsHasResult=$true
+    $window.FindName('ErrorStatisticsEmpty').Visibility=if(-not $cards.Items.Count -and -not $State.Notes){'Visible'}else{'Collapsed'}
+    if($State.Requests){$script:errorRequestRows=@($State.Requests)}else{$script:errorRequestRows=@()}
+    Update-LauncherRequestList
     $range="$($State.Hours) 小时"
-    $window.FindName('ErrorStatisticsSummary').Text="$($script:activeInstance.Name) · 最近 $range · $($State.Total) 条记录"
+    $window.FindName('ErrorStatisticsSummary').Text="$($script:activeInstance.Name) · 最近 $range · $($State.Total) 条异常记录"
     $window.FindName('ErrorStatisticsUpdated').Text="更新于 $($State.CheckedAt) · UTC"
     $window.FindName('ErrorStatisticsNotes').Text=@($State.Notes) -join "`n"
 }
@@ -36,7 +83,7 @@ function Update-LauncherErrorStatistics {
             $script:errorStatisticsPowerShell=[PowerShell]::Create()
             $script:errorStatisticsPowerShell.Runspace=$script:errorStatisticsRunspace
             if($script:errorStatisticsReadGeneration -eq $script:errorStatisticsGeneration){
-                if($script:errorStatisticsWindow.FindName('ErrorStatisticsList').Items.Count){$script:errorStatisticsWindow.FindName('ErrorStatisticsNotes').Text='本次读取失败，稍后自动重试；已有统计保留。'}
+                if($script:errorStatisticsHasResult){$script:errorStatisticsWindow.FindName('ErrorStatisticsNotes').Text='本次读取失败，稍后自动重试。已有统计保留。'}
                 else{$script:errorStatisticsWindow.FindName('ErrorStatisticsSummary').Text="$($script:activeInstance.Name) 统计读取失败";$script:errorStatisticsWindow.FindName('ErrorStatisticsNotes').Text='稍后自动重试，也可点击“刷新日志”。'}
             }
         }finally{$script:errorStatisticsHandle=$null}
@@ -70,7 +117,7 @@ function Update-LauncherErrorStatistics {
         $ErrorActionPreference='Stop'
         if(-not (Get-Command Get-CodexAssistantPython -ErrorAction SilentlyContinue)){. (Join-Path $Root 'launcher-core.ps1')}
         $python=Get-CodexAssistantPython
-        $result=& $python -X utf8 -B (Join-Path $Root 'diagnostics\errors.py') --profile $Profile --project $Root --hours $Hours
+        $result=& $python -X utf8 -B (Join-Path $Root 'diagnostics\errors.py') --profile $Profile --project $Root --hours $Hours --request-snapshot
         if($LASTEXITCODE -ne 0){throw '异常日志读取失败。'}
         $result
     }).AddArgument($script:errorStatisticsRoot).AddArgument($script:activeInstance.ProfileDir).AddArgument($hours)
@@ -91,6 +138,26 @@ function Initialize-LauncherErrorStatistics {
     $script:errorStatisticsHandle=$null
     $script:errorStatisticsRunspace=$null
     $script:errorStatisticsPowerShell=$null
+    $script:errorRequestFilter=''
+    $cards=$Window.FindName('ErrorStatisticsList')
+    $cards.Add_SizeChanged({param($sender,$event)
+        $sender.Tag=if($event.NewSize.Width -ge 570){4}else{2}
+    })
+    $cards.Add_SelectionChanged({param($sender,$event)
+        $script:errorStatisticsWindow.FindName('ErrorCategoryDetail').Visibility=if($null -ne $sender.SelectedItem){'Visible'}else{'Collapsed'}
+    })
+    $Window.FindName('RequestList').SelectedValuePath='Id'
+    $Window.FindName('RequestList').Add_SelectionChanged({param($sender,$event)
+        $script:errorStatisticsWindow.FindName('RequestDetail').Text=[string]$sender.SelectedItem.Detail
+    })
+    $filterAction={
+        $script:errorRequestFilter=$script:errorStatisticsWindow.FindName('RequestSearch').Text.Trim()
+        Update-LauncherRequestList
+    }
+    $Window.FindName('RequestSearchButton').Add_Click($filterAction)
+    $Window.FindName('RequestSearch').Add_KeyDown({param($sender,$event)
+        if($event.Key -eq 'Return'){$script:errorStatisticsWindow.FindName('RequestSearchButton').RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent));$event.Handled=$true}
+    })
     $Window.FindName('ErrorStatisticsRange').SelectedIndex=1
     $Window.FindName('ErrorStatisticsRange').Add_SelectionChanged({Reset-LauncherErrorStatistics})
     $script:errorStatisticsTimer=New-Object Windows.Threading.DispatcherTimer

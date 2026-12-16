@@ -11,6 +11,11 @@ import re
 import sqlite3
 import time
 
+if __package__:
+    from .request_history import SessionRequests
+else:
+    from request_history import SessionRequests
+
 CATEGORIES = {
     "capacity": "容量繁忙", "timeout": "请求超时", "network": "连接与断流",
     "auth": "登录与权限", "quota": "限流与额度", "tunnel": "代理与隧道",
@@ -20,7 +25,7 @@ CATEGORIES = {
 }
 
 DESCRIPTIONS = {
-    "capacity": "上游容量繁忙及等待重试。", "timeout": "连接、响应或后台请求等待超时。",
+    "capacity": "上游报告模型容量不足。历史记录也包括旧版助手的容量重试。", "timeout": "连接、响应或后台请求等待超时。",
     "network": "连接重置、流中断、TLS 断开及上游网关错误。",
     "auth": "登录失效或访问权限不足。", "quota": "请求限流或账号额度不足。",
     "tunnel": "本地代理或 Chat 接入隧道异常。", "build": "后台构建或启动失败。",
@@ -124,7 +129,8 @@ def native_events(profile: Path, since: float, now: float, notes: list[str]):
         notes.append("原生日志读取失败；本次仅显示其他可读来源。")
 
 
-def relay_events(project: Path, profile: Path, since: float, now: float, notes: list[str]):
+def relay_events(project: Path, profile: Path, since: float, now: float, notes: list[str],
+                 requests=None, query="", request_snapshot=False):
     root = project / ".runtime" / "capacity"
     unknown = 0
     if not root.is_dir():
@@ -146,6 +152,9 @@ def relay_events(project: Path, profile: Path, since: float, now: float, notes: 
                 continue
             if not _same_profile(owner, profile):
                 continue
+            detail = SessionRequests(folder.name, bool(live_owner), bool(ready.get("request_policy")))
+            if live_owner and not ready.get("request_policy"):
+                notes.append("此中转仍在使用旧版记录格式。通过助手重启该实例后，可查看生图等待和完整请求状态。")
             if live_owner and ready.get("cleanup_policy") != "reader-owned-close-v1":
                 notes.append("当前中转尚未加载连接清理修复；正常重启此实例后生效。")
             offset = ready.get("log_utc_offset_s")
@@ -154,7 +163,7 @@ def relay_events(project: Path, profile: Path, since: float, now: float, notes: 
             traceback_stamp = started
             # Stream the file; no request bodies or trace text leave this reader.
             with log.open(encoding="utf-8", errors="replace") as stream:
-                for line in stream:
+                for line_number, line in enumerate(stream, 1):
                     stamp_match = re.match(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (.*)", line)
                     if traceback_lines and (stamp_match or line.startswith("----------------------------------------")):
                         if since <= traceback_stamp <= now:
@@ -177,6 +186,8 @@ def relay_events(project: Path, profile: Path, since: float, now: float, notes: 
                     body = stamp_match[2]
                     if not since <= last_stamp <= now:
                         continue
+                    if requests is not None:
+                        detail.observe(last_stamp, body, line_number)
                     if " retry_wait " in body and "kind=capacity" in body:
                         yield last_stamp, "capacity", "请求中转日志"
                     elif " network_failure " in body:
@@ -192,12 +203,16 @@ def relay_events(project: Path, profile: Path, since: float, now: float, notes: 
                         yield last_stamp, category, "请求中转日志"
                     elif " upstream_http_failure " in body:
                         yield last_stamp, classify(body), "请求中转日志"
+                    elif re.match(r"\[\d+\] (?:GET|POST|PUT|PATCH|DELETE) status=[45]\d\d\b", body):
+                        yield last_stamp, classify(body), "请求中转日志"
                     elif re.search(r"attempt \d+: upstream [45]\d\d, passthrough", body):
                         yield last_stamp, classify(re.sub(r"upstream (\d+)", r"status=\1", body)), "请求中转日志"
                     elif "analyze-failed(" in body or "analysis-skipped(decoder-unavailable)" in body:
                         yield last_stamp, "analysis", "请求中转日志"
                 if traceback_lines and since <= traceback_stamp <= now:
                     yield traceback_stamp, traceback_category(traceback_lines), "请求中转日志"
+            if requests is not None:
+                requests.extend(detail.result(now, query, request_snapshot))
         except (OSError, ValueError, OverflowError):
             notes.append("部分请求中转日志未能读取。")
     if unknown:
@@ -216,18 +231,20 @@ def bridge_events(root: Path, profile: Path, since: float, now: float, notes: li
             for line in stream:
                 try:
                     row = json.loads(line)
+                    if not isinstance(row, dict):
+                        continue
                     stamp = float(row.get("at", 0))
                     if not since <= stamp <= now or row.get("phase") not in ("tunnel_failed", "tunnel_reconnecting"):
                         continue
                     failure = row.get("tunnel_last_failure")
-                    if not failure:
+                    if not isinstance(failure, str) or not failure:
                         continue
-                    key = (row.get("tunnel_attempt"), row.get("retry_at"), failure)
+                    key = (row.get("tunnel_attempt"), row.get("tunnel_retry_at", row.get("retry_at")), failure)
                     if key in seen:
                         continue
                     seen.add(key)
                     yield stamp, "tunnel", "Chat 接入日志"
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, OverflowError, RecursionError):
                     continue
     except OSError:
         notes.append("Chat 接入日志读取失败。")
@@ -267,15 +284,16 @@ def assistant_events(profile: Path, since: float, now: float, notes: list[str]):
         notes.append("助手操作日志读取失败。")
 
 
-def collect(profile: Path, project: Path, hours=24, *, now=None, bridge_root=None) -> dict:
+def collect(profile: Path, project: Path, hours=24, *, now=None, bridge_root=None, query="", request_snapshot=False) -> dict:
     now = time.time() if now is None else now
     since = now - hours * 3600
     notes: list[str] = []
+    requests = []
     bridge_root = bridge_root or Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "SeerCodexAssistant" / "chat-bridge"
     rows = {key: {"Category": name, "Description": DESCRIPTIONS[key], "Count": 0, "Latest": "—", "Sources": "—", "_latest": 0, "_sources": set()} for key, name in CATEGORIES.items()}
     for reader, args in (
         (native_events, (profile, since, now, notes)),
-        (relay_events, (project, profile, since, now, notes)),
+        (relay_events, (project, profile, since, now, notes, requests, query.strip().casefold(), request_snapshot)),
         (bridge_events, (bridge_root, profile, since, now, notes)),
         (build_events, (profile, since, now, notes)),
         (assistant_events, (profile, since, now, notes)),
@@ -293,9 +311,13 @@ def collect(profile: Path, project: Path, hours=24, *, now=None, bridge_root=Non
             row["Latest"] = dt.datetime.fromtimestamp(stamp, dt.timezone.utc).strftime("%m-%d %H:%M:%S")
             row["Sources"] = "、".join(sorted(sources))
         result.append(row)
+    ordered_requests = sorted(requests, key=lambda x: x[:2], reverse=True)
+    if not request_snapshot:
+        ordered_requests = ordered_requests[:80]
     return {"ProfileDir": str(profile), "Hours": hours, "Total": sum(x["Count"] for x in result),
             "CheckedAt": dt.datetime.fromtimestamp(now, dt.timezone.utc).strftime("%m-%d %H:%M:%S"),
-            "Rows": result, "Notes": list(dict.fromkeys(notes))}
+            "Rows": result, "Notes": list(dict.fromkeys(notes)),
+            "RequestCount": len(requests), "Requests": [x[2] for x in ordered_requests]}
 
 
 def main():
@@ -303,8 +325,12 @@ def main():
     parser.add_argument("--profile", required=True, type=Path)
     parser.add_argument("--project", required=True, type=Path)
     parser.add_argument("--hours", type=int, choices=(3, 24), default=24)
+    parser.add_argument("--request-filter", default="")
+    parser.add_argument("--request-snapshot", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(collect(args.profile, args.project, args.hours), ensure_ascii=True))
+    result = collect(args.profile, args.project, args.hours, query=args.request_filter,
+                     request_snapshot=args.request_snapshot)
+    print(json.dumps(result, ensure_ascii=True))
 
 
 if __name__ == "__main__":

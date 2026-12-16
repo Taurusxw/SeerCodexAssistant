@@ -3,7 +3,7 @@ function Initialize-LauncherTasks {
     $script:launcherTasks=@{}
     $script:taskProgressSignature=''
     $script:launchJob=$null;$script:activeAction=$null
-    $script:refreshJob=$null;$script:refreshContext=$null
+    $script:refreshJob=$null
 }
 
 function Get-LauncherTaskState {
@@ -12,8 +12,10 @@ function Get-LauncherTaskState {
     if (-not $script:launcherTasks.ContainsKey($Instance.Id)) {
         $script:launcherTasks[$Instance.Id]=[pscustomobject]@{
             Id=$Instance.Id;Name=$Instance.Name;ProfileDir=$Instance.ProfileDir
-            LaunchJob=$null;ActiveAction=$null;RefreshJob=$null;RefreshContext=$null
+            LaunchJob=$null;ActiveAction=$null;RefreshJob=$null
             PendingAction=$null;PendingRefresh=$null;Status=$null
+            BackendPending=$null
+            SandboxRepairRequired=$false
             Phase='';Percent=0;Indeterminate=$false;Kind='Neutral';HasTask=$false
         }
     }
@@ -23,21 +25,32 @@ function Get-LauncherTaskState {
 function Sync-LauncherTaskContext {
     $state=Get-LauncherTaskState
     $script:launchJob=$state.LaunchJob;$script:activeAction=$state.ActiveAction
-    $script:refreshJob=$state.RefreshJob;$script:refreshContext=$state.RefreshContext
+    $script:refreshJob=$state.RefreshJob
 }
 
 function Test-AnyLauncherTaskBusy {
     return @($script:launcherTasks.Values | Where-Object {$_.LaunchJob -or $_.RefreshJob}).Count -gt 0
 }
 
+function Get-LauncherStartingInstances {
+    $script:launcherTasks.Values | Where-Object {$_.LaunchJob -and $_.ActiveAction.Launch} | Sort-Object Name
+}
+
 function Update-LauncherTaskProgress {
+    $closingTaskHint=$window.FindName('ClosingTaskHint')
+    if ($closingTaskHint.Visibility -eq 'Visible') {
+        $starting=@(Get-LauncherStartingInstances)
+        $closingTaskHint.Text=if($starting.Count){($starting.Name -join '、')+' 正在启动。任务结束后即可关闭助手。'}else{''}
+        $closingTaskHint.Visibility=if($starting.Count){'Visible'}else{'Collapsed'}
+    }
     $rows=@(foreach ($state in @($script:launcherTasks.Values | Sort-Object Id)) {
         if (-not $state.HasTask) { continue }
         $job=if($state.LaunchJob){$state.LaunchJob}else{$state.RefreshJob}
         if ($job) {
-            $records=@($job.ChildJobs | ForEach-Object {$_.Progress} | Where-Object {$_.ActivityId -eq 10})
-            if ($records.Count) {
-                $record=$records[-1]
+            $records=@($job.ChildJobs | ForEach-Object {$_.Progress})
+            $record=Get-LauncherSandboxPreparationProgress -Records $records
+            if (-not $record) { $record=$records | Where-Object ActivityId -eq 10 | Select-Object -Last 1 }
+            if ($record) {
                 $state.Phase=$record.StatusDescription
                 $state.Percent=[Math]::Max(0,$record.PercentComplete)
                 $state.Indeterminate=$record.PercentComplete -lt 0
@@ -59,8 +72,6 @@ function Refresh-LauncherCandidates {
     param([switch]$Force)
     if ($script:launchJob -or $script:refreshJob -or (Test-MaintenanceBusy)) { return }
     $state=Get-LauncherTaskState
-    $selected=$candidateList.SelectedItem
-    $state.RefreshContext=[pscustomobject]@{Id=$(if($selected){$selected.Id}else{$null});InstanceName=$script:activeInstance.Name}
     $state.HasTask=$true;$state.Phase='读取线路目录';$state.Kind='Busy';$state.Indeterminate=$true
     Set-LauncherStatus -Title '正在读取启动套装…' -Detail '正在读取 Codex 版本和线路来源配置。' -Kind Busy
     try {
@@ -87,8 +98,9 @@ function Refresh-LauncherCandidates {
 }
 
 function Invoke-LauncherAction {
-    param([bool]$Launch,[switch]$KeepScroll,[switch]$Basic)
+    param([bool]$Launch,[switch]$KeepScroll)
     if ($script:launchJob -or $script:refreshJob -or (Test-MaintenanceBusy)) { return }
+    if ($Launch -and ((Get-LauncherTaskState).BackendPending -or $script:maintenanceInstance.Status -eq 'initializing')) { return }
     Reset-LauncherRunState
     $candidate=$candidateList.SelectedItem
     if (-not $candidate) {
@@ -99,11 +111,7 @@ function Invoke-LauncherAction {
         Set-LauncherStatus -Title '套装配置不可用' -Detail '请刷新后重新选择线路。' -Kind Error
         return
     }
-    if($Launch){
-        $script:maintenanceInstance=$null
-        $script:maintenanceForceTargets=@()
-        $script:powerHasAction=$false
-    }
+    $basic=$true
     $state=Get-LauncherTaskState
     $state.ActiveAction=[pscustomobject]@{Launch=$Launch;Basic=[bool]$Basic;Label=$candidate.Label;EnvironmentId=$candidate.EnvironmentId;InstanceName=$state.Name;ProfileDir=$state.ProfileDir;KeepScroll=[bool]$KeepScroll}
     $state.HasTask=$true;$state.Phase=if($Launch){'准备启动环境'}else{'检测线路出口与时区'}
@@ -131,6 +139,11 @@ function Invoke-LauncherAction {
         Update-LauncherTaskProgress;Update-LauncherControls
         return
     }
+    if($Launch){
+        $window.FindName('PowerFeedbackPanel').Visibility='Collapsed'
+        $script:maintenanceInstance=$null
+        $script:maintenanceForceTargets=@()
+    }
     Sync-LauncherTaskContext
     Update-LauncherTaskProgress
     Update-LauncherControls
@@ -143,9 +156,15 @@ function Apply-LauncherTaskResults {
         $result=$state.PendingRefresh;$state.PendingRefresh=$null
         if ($result.ExitCode -eq 0) {
             $script:instanceCandidatesLoaded=$true
-            Set-LauncherProxyCandidates -Candidates @($result.Candidates) -SelectedId $state.RefreshContext.Id
+            $script:proxyView.Candidates=@($result.Candidates)
+            $script:proxyView.CatalogError=''
+            $selectedId=Get-LauncherProxySelectionId
+            if ($selectedId -and @($result.Candidates | Where-Object {$_.Id -eq $selectedId -and $_.IsSelectable}).Count) {
+                $script:proxyView.RequiresSelection=$false
+            }
+            Update-LauncherProxyView
             $script:launcherVersion=$result.Version
-            $versionText.Text=if($result.Version){"Codex $($result.Version)"}else{'Codex 版本待确认'}
+            $versionText.Text=if($script:desktopVersionLabel){$script:desktopVersionLabel}elseif($result.Version){"Codex $($result.Version) · 当前安装"}else{'Codex 版本待确认'}
             Save-LauncherProxyView
         } else {
             if (-not $candidateList.Items.Count) {
@@ -153,20 +172,42 @@ function Apply-LauncherTaskResults {
             }
             Set-LauncherStatus -Title '无法读取启动环境' -Detail (ConvertTo-LauncherErrorDetail $result.Output) -RawDetail $result.Output -Kind Error
         }
-        $state.RefreshContext=$null
     }
     if ($state.PendingAction) {
         $result=$state.PendingAction;$state.PendingAction=$null
         $context=$state.ActiveAction;$state.ActiveAction=$null
+        if ($context.Launch) {
+            $state.SandboxRepairRequired = $result.ExitCode -ne 0 -and (Test-LauncherSandboxRepairRequired $result.Output)
+        }
         if ($result.ExitCode -eq 0 -and $result.Data.TimeZone) {
             $data=$result.Data
             if ($data.PSObject.Properties['Version']) {
                 $script:launcherVersion=$data.Version
-                $versionText.Text=if($data.Version){"Codex $($data.Version)"}else{'Codex 版本待确认'}
+                $versionText.Text=if($script:desktopVersionLabel){$script:desktopVersionLabel}elseif($data.Version){"Codex $($data.Version) · 当前安装"}else{'Codex 版本待确认'}
             }
-            $verb=if($data.LaunchMode -eq 'basic'){'已保底启动'}elseif($context.Launch){'已启动'}else{'套装检测通过'}
-            $detail=if($data.LaunchMode -eq 'basic'){'保留当前账号和独立线路；未启用增强时区适配和模型繁忙重试。'}else{"$($data.GeoIp) · $($data.TimeZone)"}
-            Set-LauncherStatus -Title "$verb · $($context.InstanceName) · $($context.Label)" -Detail $detail -Kind Success -Reveal:(-not $context.KeepScroll)
+            $verb=if(-not $context.Launch){'套装检测通过'}elseif($data.LaunchMode -eq 'enhanced'){'已增强启动'}else{'已启动'}
+            $detail=switch ($data.LaunchMode) {
+                'basic' { if($data.FallbackReason){$data.FallbackReason}else{'使用保底模式和系统时区。'} }
+                'portable' { '使用官方后台、本机账号与网络设置。' }
+                default { "$($data.GeoIp) · $($data.TimeZone)" }
+            }
+            $kind='Success'
+            if ($context.Launch -and $data.Status -eq 'pending') {
+                $verb='已打开窗口'
+                $kind='Neutral'
+                $detail='运行状态显示后台核验进度。'
+                Set-LauncherBackendPending -LaunchResult $data
+            } elseif (-not $context.Launch -and $data.TransportChecks) {
+                $checks=$data.TransportChecks
+                $http=Format-LauncherTransportCheck $checks.Http
+                $webSocket=Format-LauncherTransportCheck $checks.WebSocket
+                $detail="$detail`nHTTP $http`nWebSocket $webSocket"
+                if (-not ($checks.Http.Ok -and $checks.WebSocket.Ok)) {
+                    $verb='线路检测有未通过项'
+                    $kind='Error'
+                }
+            }
+            Set-LauncherStatus -Title "$verb · $($context.InstanceName) · $($context.Label)" -Detail $detail -Kind $kind -Reveal:(-not $context.KeepScroll)
             Complete-LauncherProxyCandidate -Context $context -Data $data
             Reset-LauncherRunState
         } else {
@@ -177,20 +218,57 @@ function Apply-LauncherTaskResults {
     Sync-LauncherTaskContext
 }
 
+function Set-LauncherBackendPending {
+    param($LaunchResult)
+    $task=Get-LauncherTaskState
+    $task.BackendPending=[pscustomobject]@{
+        ProfileDir=$task.ProfileDir; Status='initializing'; Kind='Busy'; RootCount=1; Running=$true; BackgroundOnly=$false
+        Title="后台初始化中 · $($task.Name)"; Detail='窗口已打开，助手会自动核验后台。'; Signature="launch-pending:$($LaunchResult.Pid)"
+    }
+    Apply-LauncherRunState $task.BackendPending
+}
+
+function Format-LauncherTransportCheck {
+    param($Check)
+    $status=switch ($Check.Status) {
+        'ok' { '通过' }
+        'warning' { '需关注' }
+        'fail' { '失败' }
+        default { '未能验证' }
+    }
+    if ($Check.Detail) { return "$status · $($Check.Detail)" }
+    return $status
+}
+
 function Complete-LauncherJobs {
     foreach ($state in @($script:launcherTasks.Values)) {
         foreach ($type in @('Refresh','Launch')) {
             $field=$type+'Job';$job=$state.$field
             if (-not $job -or $job.State -notin @('Completed','Failed','Stopped')) { continue }
-            $results=@(Receive-Job -Job $job -ErrorAction SilentlyContinue | Select-Object -Last 1)
-            $result=if($results.Count){$results[0]}else{[pscustomobject]@{ExitCode=1;Output='后台任务未返回结果。'}}
+            $receiveErrors=@()
+            $result=try {
+                Receive-Job -Job $job -ErrorAction SilentlyContinue -ErrorVariable receiveErrors |
+                    Where-Object {$null -ne $_ -and $_.PSObject.Properties['ExitCode']} | Select-Object -Last 1
+            } catch { $receiveErrors+= $_ }
+            if (-not $result -or ($job.State -in @('Failed','Stopped') -and $result.ExitCode -eq 0)) {
+                $reasons=@(
+                    $job.StateInfo.Reason.Message
+                    $job.ChildJobs | ForEach-Object {$_.StateInfo.Reason.Message}
+                    $receiveErrors | ForEach-Object {$_.Exception.Message}
+                ) | Where-Object {$_} | Select-Object -Unique
+                $output=if($reasons){$reasons -join "`n"}elseif($job.State -eq 'Stopped'){'后台任务已停止。'}else{'后台任务未返回结果。'}
+                $result=[pscustomobject]@{ExitCode=1;Output=$output}
+            }
             Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
             $state.$field=$null
             if ($type -eq 'Refresh') {$state.PendingRefresh=$result}else{$state.PendingAction=$result}
             $passed=$result.ExitCode -eq 0 -and ($type -eq 'Refresh' -or [bool]$result.Data.TimeZone)
             if(-not $passed){Write-AssistantErrorEvent -ProfileDir $state.ProfileDir -ErrorText ([string]$result.Output) -Source '启动与线路'}
-            $state.Kind=if($passed){'Success'}else{'Error'}
-            $state.Phase=if(-not $passed){'操作失败，切换到此实例查看'}elseif($type -eq 'Refresh'){'线路目录已更新'}elseif($state.ActiveAction.Launch){'已启动'}else{'套装检测通过'}
+            $checks=$result.Data.TransportChecks
+            $incomplete=$checks -and -not ($checks.Http.Ok -and $checks.WebSocket.Ok)
+            $initializing=$state.ActiveAction.Launch -and $result.Data.Status -eq 'pending'
+            $state.Kind=if($initializing){'Neutral'}elseif($passed -and -not $incomplete){'Success'}else{'Error'}
+            $state.Phase=if(-not $passed){'操作失败，切换到此实例查看'}elseif($type -eq 'Refresh'){'线路目录已更新'}elseif($initializing){'窗口已打开，后台初始化中'}elseif($state.ActiveAction.Launch){'已启动'}elseif($incomplete){'线路检测有未通过项，切换到此实例查看'}else{'套装检测通过'}
             $state.Indeterminate=$false;$state.Percent=if($passed){100}else{0}
         }
     }
@@ -199,13 +277,15 @@ function Complete-LauncherJobs {
     Complete-MaintenanceJobs
     Update-LauncherTaskProgress
     Update-LauncherControls
-    if (-not (Test-AnyLauncherTaskBusy) -and -not (Test-MaintenanceBusy)) {$script:jobTimer.Stop()}
+    if (-not (Test-AnyLauncherTaskBusy) -and -not (Test-InstancePickerBusy)) {$script:jobTimer.Stop()}
 }
 
 function Restore-LauncherTaskStatus {
     param($Status)
     if ($Status) {Set-LauncherStatus -Title $Status.Title -Detail $Status.Detail -Kind $Status.Kind -RawDetail $Status.RawDetail}
     Apply-LauncherTaskResults
+    $pending=(Get-LauncherTaskState).BackendPending
+    if ($pending -and -not $script:maintenanceInstance) { Apply-LauncherRunState $pending }
     Update-LauncherTaskProgress
 }
 

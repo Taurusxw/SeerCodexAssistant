@@ -12,19 +12,26 @@
         if (-not $process) { throw '新启动进程已退出，尚未确认实例窗口；请检查是否已有同目录窗口。' }
         $data=Get-Codex1UserDataDirectory $process.CommandLine
         $proxy=Get-Codex1CommandLineValue -CommandLine $process.CommandLine -Argument 'proxy-server'
-        if (-not (Test-Codex1InstanceMainProcess $process $layout) -or $data -ine $ExpectedDesktop -or $proxy -cne "socks5://127.0.0.1:$ProxyPort") {
-            throw '启动进程的实例目录或代理与所选套装不一致。'
-        }
+        $newClient=$ExpectedExecutable -and $LaunchRequestedAt -and $process.CreationDate -and
+            $process.ExecutablePath -ieq $ExpectedExecutable -and
+            ([datetime]$process.CreationDate).ToUniversalTime() -ge $LaunchRequestedAt
+        $ownsDesktop=$data -ieq $ExpectedDesktop -and (Test-Codex1InstanceMainProcess $process $layout)
         if ($RollbackIdentity) {
             if ($RollbackIdentity.Value -and -not (Test-Codex1ProcessIdentity $process $RollbackIdentity.Value)) {
                 throw '启动期间进程已变化，请刷新实例状态。'
             }
             # A receipt PID alone cannot authorize closing an instance.
-            if (-not $RollbackIdentity.Value -and $LaunchRequestedAt -and $ExpectedExecutable -and
-                $process.ExecutablePath -ieq $ExpectedExecutable -and $process.CreationDate -and
-                ([datetime]$process.CreationDate).ToUniversalTime() -ge $LaunchRequestedAt) {
+            if (-not $RollbackIdentity.Value -and $newClient -and $ownsDesktop) {
                 $RollbackIdentity.Value=Get-Codex1ProcessIdentity $process
             }
+        }
+        if (-not $ownsDesktop -or $proxy -cne "socks5://127.0.0.1:$ProxyPort") {
+            # During logon the spawned process can appear before WMI exposes its full launch arguments.
+            if ($newClient -and [DateTime]::UtcNow -lt $deadline) {
+                Start-Sleep -Milliseconds 80
+                continue
+            }
+            throw '启动进程的实例目录或代理与所选套装不一致。'
         }
         if (@(Get-Codex1SingletonDirectories $ProcessId | Where-Object { $_ -ieq $ExpectedDesktop }).Count) {
             return Get-Codex1ProcessIdentity $process
@@ -39,17 +46,23 @@ function Get-Codex1BackendEnvironment {
         [ValidateRange(0,300)][double]$WaitSeconds=0)
     $python=Get-CodexAssistantPython
     $wait=$WaitSeconds.ToString([Globalization.CultureInfo]::InvariantCulture)
-    $raw=& $python -X utf8 -B (Join-Path $PSScriptRoot 'backend_env.py') --root-pid $RootProcessId --profile $ProfileDir --port $ProxyPort --timezone $TimeZone --wait-seconds $wait
+    $copyArgs=if($script:CodexVerifiedCliCopy){@('--copy-proof',$script:CodexVerifiedCliCopy)}
+    $raw=& $python -X utf8 -B (Join-Path $PSScriptRoot 'backend_env.py') --root-pid $RootProcessId --profile $ProfileDir --port $ProxyPort --timezone $TimeZone --wait-seconds $wait @copyArgs
     if($LASTEXITCODE -ne 0){throw '无法读取当前实例的后台环境。'}
-    $raw|ConvertFrom-Json
+    $state=$raw|ConvertFrom-Json
+    $script:CodexVerifiedCliCopy=if($state.Status -eq 'ready'){$state.VerifiedCopy}
+    $state
 }
 
 function Assert-Codex1BackendEnvironment {
     param([int]$RootProcessId,[string]$ProfileDir,[int]$ProxyPort,[string]$TimeZone,[double]$TimeoutSeconds=15)
     $state=Get-Codex1BackendEnvironment -RootProcessId $RootProcessId -ProfileDir $ProfileDir -ProxyPort $ProxyPort -TimeZone $TimeZone -WaitSeconds $TimeoutSeconds
     if($state.Status -eq 'ready'){return}
-    if($state.Status -eq 'mismatch'){throw '实例后台的代理、时区或资料目录与所选环境不一致，请退出实例后重新启动。'}
-    throw '窗口已打开，后台环境尚未通过校验；请在助手中刷新状态。'
+    if($state.Status -eq 'mismatch'){throw '实例后台的代理、时区或资料目录与所选环境不一致。'}
+    if($state.Status -eq 'pending'){
+        throw [Management.Automation.ErrorRecord]::new([TimeoutException]::new('窗口已打开，后台尚未就绪，可在助手中刷新状态。'),'CodexBackendPending',[Management.Automation.ErrorCategory]::OperationTimeout,$RootProcessId)
+    }
+    throw '无法核验实例后台环境。'
 }
 
 function Get-CodexDesktopProcessStamp {
@@ -96,7 +109,11 @@ function Get-CodexAssistantRunState {
     param([string]$ProfileDir, [string]$InstanceName, [hashtable]$LifecycleCache)
     $lifecycle=Get-CodexForegroundLifecycleStatus -ProfileDir $ProfileDir -Cache $LifecycleCache
     $roots=@($lifecycle.MainProcesses|Where-Object {$_}|Sort-Object ProcessId)
-    $result=[ordered]@{ProfileDir=$ProfileDir;Status='stopped';Kind='Neutral';RootCount=$roots.Count;Title="$InstanceName 已关闭";Detail=$ProfileDir;Signature='stopped'}
+    $result=[ordered]@{
+        ProfileDir=$ProfileDir; Status='stopped'; Kind='Neutral'; RootCount=$roots.Count
+        Running=([bool]$lifecycle.Running -or $roots.Count -gt 0); BackgroundOnly=([bool]$lifecycle.BackgroundOnly -or ($lifecycle.Running -and -not $roots.Count))
+        Title="$InstanceName 已关闭"; Detail='选择线路后即可启动。'; Signature='stopped'
+    }
     if ($roots.Count -gt 1) {
         $routes=@(foreach ($root in $roots) {
             $proxy=Get-Codex1CommandLineValue -CommandLine $root.CommandLine -Argument 'proxy-server'
@@ -104,19 +121,20 @@ function Get-CodexAssistantRunState {
         })
         $result.Status='duplicate';$result.Kind='Error'
         $result.Title="发现重复实例 · $InstanceName（$($roots.Count) 个）"
-        $result.Detail=($routes -join "`n")+"`n"+('请在“运行”页关闭 {0} 后重新启动。' -f $InstanceName)
+        $result.Detail=($routes -join "`n")+"`n"+('请关闭 {0} 后重新启动。' -f $InstanceName)
         $result.Signature='duplicate:'+($roots.ProcessId -join ',')
         return [pscustomobject]$result
     }
     if (-not $roots.Count) {
         if ($lifecycle.Running) {
-            $result.Status='residual';$result.Kind='Error';$result.Title="$InstanceName 仍有后台进程";$result.Detail='请在“运行”页核对并退出后台后再启动。';$result.Signature='residual'
+            $result.Status='residual';$result.Kind='Error';$result.Title="$InstanceName 仍有后台进程";$result.Detail='请先退出此实例的后台，再重新启动。';$result.Signature='residual'
         }
         return [pscustomobject]$result
     }
     $root=$roots[0]
     $result.Signature='system:'+$root.ProcessId
-    $result.Status='system';$result.Title="运行中 · $InstanceName · 系统代理"
+    $activity=if($result.BackgroundOnly){'后台运行'}else{'运行中'}
+    $result.Status='system';$result.Title="$activity · $InstanceName · 系统代理"
     $result.Detail="PID $($root.ProcessId) · 当前窗口未使用助手的独立线路。"
     $proxy=Get-Codex1CommandLineValue -CommandLine $root.CommandLine -Argument 'proxy-server'
     if (-not $proxy) { return [pscustomobject]$result }
@@ -125,6 +143,7 @@ function Get-CodexAssistantRunState {
         $result.Kind='Error';$result.Status='unverified';$result.Title="运行中 · $InstanceName · 代理待核对";return [pscustomobject]$result
     }
     $ready=$null
+    $rootStarted=([datetime]$root.CreationDate).ToUniversalTime()
     $sessions=Get-Item -LiteralPath (Join-Path $ProfileDir 'clash-runtime\sessions') -Force -ErrorAction SilentlyContinue
     $folders=if($sessions -and $sessions.PSIsContainer -and -not ($sessions.Attributes -band [IO.FileAttributes]::ReparsePoint)){
         Get-ChildItem -LiteralPath $sessions.FullName -Directory -ErrorAction SilentlyContinue
@@ -133,12 +152,14 @@ function Get-CodexAssistantRunState {
         $identifier=[guid]::Empty
         if(($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not [guid]::TryParseExact($folder.Name,'D',[ref]$identifier)){continue}
         try {
-            $file=Get-Item -LiteralPath (Join-Path $folder.FullName 'ready.json') -Force -ErrorAction Stop
             $ackFile=Get-Item -LiteralPath (Join-Path $folder.FullName 'owner-ack.json') -Force -ErrorAction Stop
-            if($file.PSIsContainer -or $ackFile.PSIsContainer -or (($file.Attributes -bor $ackFile.Attributes) -band [IO.FileAttributes]::ReparsePoint)){continue}
-            $value=Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8|ConvertFrom-Json
+            if($ackFile.PSIsContainer -or ($ackFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $ackFile.LastWriteTimeUtc -lt $rootStarted){continue}
             $ack=Get-Content -LiteralPath $ackFile.FullName -Raw -Encoding UTF8|ConvertFrom-Json
-            if ($value.Port -ne $uri.Port -or $ack.pid -ne $root.ProcessId -or $ackFile.LastWriteTimeUtc -lt ([datetime]$root.CreationDate).ToUniversalTime()) { continue }
+            if($ack.pid -ne $root.ProcessId){continue}
+            $file=Get-Item -LiteralPath (Join-Path $folder.FullName 'ready.json') -Force -ErrorAction Stop
+            if($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)){continue}
+            $value=Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8|ConvertFrom-Json
+            if($value.Port -ne $uri.Port){continue}
             $engineIds=if($value.EnginePids){@($value.EnginePids)}else{@($value.EnginePid)}
             if (-not (Get-Process -Id $value.SupervisorPid -ErrorAction SilentlyContinue) -or @($engineIds|Where-Object {-not (Get-Process -Id $_ -ErrorAction SilentlyContinue)}).Count) { continue }
             $ready=$value;break
@@ -172,7 +193,7 @@ function Get-CodexAssistantRunState {
     if ($result.Status -eq 'managed' -and $backend.Mode -eq 'basic') {
         $activity=if($lifecycle.BackgroundOnly){'后台运行'}else{'运行中'}
         $result.Title="$activity · $InstanceName · 保底模式 · $($ready.Label)"
-        $result.Detail+="`n使用基础后台；未启用增强时区适配和模型繁忙重试。"
+        $result.Detail+="`n使用基础后台和系统时区。"
     }
     $result.Signature+=':'+$result.Status+':'+$latest+':'+$backend.Status+':'+$backend.Mode+':'+[bool]$lifecycle.BackgroundOnly
     [pscustomobject]$result

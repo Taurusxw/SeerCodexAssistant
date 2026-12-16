@@ -21,7 +21,8 @@ PRIVATE_BYTES = tuple(
     for encoding in ('utf-8', 'utf-16-le')
 )
 PRIVATE_TEXT = re.compile(r'\bsk-[A-Za-z0-9_-]{24,}|https?://[^\s/@]+:[^\s/@]+@')
-REQUIRED = {'雪花Codex助手.exe', '使用说明.md', 'app/launcher-ui.ps1', 'app/runtime/python/python.exe'}
+REQUIRED = {'雪花Codex助手.exe', '使用说明.md', 'app/launcher-ui.ps1', 'app/runtime/python/python.exe',
+            'app/standalone-helper/seer-cockpit-accounts.exe'}
 
 
 def read_stage(work: Path) -> Path:

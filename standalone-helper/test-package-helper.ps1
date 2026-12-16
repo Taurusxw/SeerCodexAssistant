@@ -12,11 +12,11 @@ $fixture = Join-Path $owner ([Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($fixture) | Out-Null
 $checks = @()
 try {
-    foreach($case in @('valid','stale-family')) {
+    foreach($case in @('valid','stale-family','claimed-preflight')) {
         $token = [Guid]::NewGuid().ToString('N')
         $receiptPath = Join-Path $fixture ($token + '.json')
         $request = [ordered]@{
-            family_name = if($case -eq 'valid') { $package.PackageFamilyName } else { $package.PackageFamilyName + '-stale' }
+            family_name = if($case -eq 'stale-family') { $package.PackageFamilyName + '-stale' } else { $package.PackageFamilyName }
             app_id = $app[0].Id
             executable = Join-Path $package.InstallLocation ($app[0].Executable -replace '/', '\')
             args = @(); env = @()
@@ -24,16 +24,31 @@ try {
             app_user_data_dir = (Join-Path $fixture 'desktop')
             result_path = $receiptPath; nonce = $token; verify_only = $true
         }
-        $json = ConvertTo-Json -InputObject $request -Depth 6 -Compress
-        $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
-        Invoke-CommandInDesktopPackage -PackageFamilyName $package.PackageFamilyName -AppId $app[0].Id -PreventBreakaway -Command $HelperPath -Args "--codex-instance-launch $payload" | Out-Null
-        $deadline = [DateTime]::UtcNow.AddSeconds(10)
-        while(-not (Test-Path -LiteralPath $receiptPath) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 50 }
-        if(-not (Test-Path -LiteralPath $receiptPath)) { throw "包启动助手未返回 $case 预检回执。" }
-        $receipt = Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        $expected = if($case -eq 'valid') { 'validated' } else { 'entry_stale' }
+        $handles = @()
+        try {
+            $argument = '--codex-instance-launch'
+            if($case -eq 'claimed-preflight'){
+                $argument = '--codex-instance-launch-claimed'
+                $request.launch_owner_pid = $PID
+                $prefix = 'Local\SeerCodexLaunch-' + $token
+                foreach($signal in @('Cancel','Accept','Complete')){
+                    $handles += [Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,"$prefix-$signal")
+                }
+                $handles += [Threading.Mutex]::new($false,"$prefix-Gate")
+            }
+            $json = ConvertTo-Json -InputObject $request -Depth 6 -Compress
+            $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+            Invoke-CommandInDesktopPackage -PackageFamilyName $package.PackageFamilyName -AppId $app[0].Id -PreventBreakaway -Command $HelperPath -Args "$argument $payload" | Out-Null
+            $deadline = [DateTime]::UtcNow.AddSeconds(10)
+            while(-not (Test-Path -LiteralPath $receiptPath) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 50 }
+            if(-not (Test-Path -LiteralPath $receiptPath)) { throw "包启动助手未返回 $case 预检回执。" }
+            $receipt = Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        } finally {
+            foreach($handle in $handles){$handle.Dispose()}
+        }
+        $expected = if($case -eq 'stale-family') { 'entry_stale' } else { 'validated' }
         if($receipt.nonce -ne $token -or $receipt.reply.status -ne $expected) { throw "包启动助手的 $case 预检结果不符合预期。" }
-        if($case -eq 'valid' -and $receipt.reply.helper_has_console -ne $false) { throw '包启动助手检测到控制台窗口。' }
+        if($expected -eq 'validated' -and $receipt.reply.helper_has_console -ne $false) { throw '包启动助手检测到控制台窗口。' }
         $checks += [pscustomobject]@{ Case=$case; Status=$receipt.reply.status }
     }
     [pscustomobject]@{ Status='passed'; NoWindow=$true; Checks=$checks } | ConvertTo-Json -Depth 5 -Compress

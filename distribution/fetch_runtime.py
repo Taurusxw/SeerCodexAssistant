@@ -7,7 +7,13 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1] / '.runtime/portable-build'
 WHEELS = ROOT / 'wheels'
-WHEELS.mkdir(parents=True, exist_ok=True)
+WHEEL_FILES = (
+    'psutil-7.2.2-cp37-abi3-win_amd64.whl',
+    'pyyaml-6.0.4-cp313-cp313-win_amd64.whl',
+    'numpy-2.3.5-cp313-cp313-win_amd64.whl',
+    'tzdata-2026.6-py2.py3-none-any.whl',
+    'zstandard-0.25.0-cp313-cp313-win_amd64.whl',
+)
 
 
 def curl(*arguments):
@@ -19,12 +25,12 @@ def curl(*arguments):
     return value.stdout
 
 
-def fetch(package):
-    name, version, tag = package
+def fetch(filename):
+    name, version, _ = filename.split('-', 2)
     metadata = json.loads(curl(f'https://pypi.org/pypi/{name}/{version}/json'))
-    files = [item for item in metadata['urls'] if item['filename'].endswith(tag)]
+    files = [item for item in metadata['urls'] if item['filename'] == filename and not item['yanked']]
     if len(files) != 1:
-        raise RuntimeError(f'Ambiguous Windows wheel for {name}')
+        raise RuntimeError(f'Expected one available PyPI wheel for {filename}')
     item = files[0]
     target = WHEELS / item['filename']
     if target.is_file() and hashlib.file_digest(target.open('rb'), 'sha256').hexdigest() == item['digests']['sha256']:
@@ -53,11 +59,7 @@ def fetch(package):
 
 
 if __name__ == '__main__':
-    packages = [('psutil', '7.2.2', 'cp37-abi3-win_amd64.whl'),
-                ('PyYAML', '6.0.3', 'cp313-cp313-win_amd64.whl'),
-                ('numpy', '2.3.5', 'cp313-cp313-win_amd64.whl'),
-                ('tzdata', '2026.2', 'py2.py3-none-any.whl'),
-                ('zstandard', '0.25.0', 'cp313-cp313-win_amd64.whl')]
+    WHEELS.mkdir(parents=True, exist_ok=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        for name in pool.map(fetch, packages):
+        for name in pool.map(fetch, WHEEL_FILES):
             print(name, flush=True)

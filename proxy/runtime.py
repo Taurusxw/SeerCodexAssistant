@@ -17,15 +17,20 @@ import uuid
 import psutil
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from clash.catalog import InvalidAssociationTimeZone, atomic_json, clash_root, state_root
+from clash.catalog import InvalidAssociationTimeZone, atomic_json, clash_root, save_association, state_root
 from proxy import providers
 from proxy.sessions import prune_sessions, remove_session, session_path
+from proxy.transport import model_transport
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "strict-network"))
 from winjob import Job  # Existing kernel-owned, kill-on-close process boundary.
 
 
 NO_WINDOW = subprocess.CREATE_NO_WINDOW
+
+
+class ProxyStopTimeout(ValueError):
+    pass
 
 
 def alive(process: psutil.Process) -> bool:
@@ -217,8 +222,21 @@ def stop(args) -> dict:
         while path.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
         if path.exists():
-            raise ValueError("独立代理尚未退出，请稍后重试。")
+            raise ProxyStopTimeout("独立代理尚未退出，请稍后重试。")
     return {"Status": "stopped"}
+
+
+def get_check_session(args) -> dict:
+    if not args.session or not args.environment:
+        raise ValueError("缺少线路检测记录。")
+    return providers.require_ready_association(args.state_root, args.environment, args.session, args.owner_pid)
+
+
+def finish_check(args) -> dict:
+    get_check_session(args)
+    stop(args)
+    save_association(args.state_root, args.environment, args.timezone, args.ip, args.location, select=False)
+    return {"Status": "saved"}
 
 
 def attach(args) -> dict:
@@ -245,7 +263,7 @@ def attach(args) -> dict:
 
 def main(*, legacy_clash: bool = False) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["list", "start", "daemon", "stop", "attach", "remember", "prune"])
+    parser.add_argument("action", choices=["list", "start", "daemon", "stop", "attach", "remember", "probe-model", "finish-check", "prune"])
     parser.add_argument("--environment")
     parser.add_argument("--session")
     parser.add_argument("--owner-pid", type=int)
@@ -266,6 +284,11 @@ def main(*, legacy_clash: bool = False) -> int:
             result = start(args)
         elif args.action == "stop":
             result = stop(args)
+        elif args.action == "finish-check":
+            result = finish_check(args)
+        elif args.action == "probe-model":
+            ready = get_check_session(args)
+            result = {"Status": "probed", "TransportChecks": model_transport(args.state_root.resolve().parent, ready.get("Port"))}
         elif args.action == "attach":
             result = attach(args)
         elif args.action == "prune":
@@ -276,7 +299,7 @@ def main(*, legacy_clash: bool = False) -> int:
             result = {"Status": "saved"}
         print(json.dumps(result, ensure_ascii=True))
         return 0
-    except InvalidAssociationTimeZone as error:
+    except (InvalidAssociationTimeZone, ProxyStopTimeout) as error:
         print(json.dumps({"Status": "failed", "Message": str(error)}, ensure_ascii=True))
         return 1
     except (OSError, ValueError, psutil.Error):

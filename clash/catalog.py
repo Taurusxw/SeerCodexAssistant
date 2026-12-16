@@ -17,6 +17,8 @@ import yaml
 
 
 PRESETS = Path(__file__).with_name("presets.json")
+STABLE_CORE = "verge-mihomo"
+ALPHA_CORE = "verge-mihomo-alpha"
 
 
 def clash_root() -> Path:
@@ -59,6 +61,20 @@ def atomic_json(path: Path, value: dict) -> None:
 
 
 def engine_path() -> Path:
+    try:
+        selected = read_yaml(clash_root() / "verge.yaml").get("clash_core")
+    except (OSError, ValueError, yaml.YAMLError):
+        selected = None
+    core = ALPHA_CORE if selected == ALPHA_CORE else STABLE_CORE
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if core == STABLE_CORE and local_app_data:
+        local_engine = Path(local_app_data) / "SeerCodexAssistant" / "mihomo" / "mihomo.exe"
+        if local_engine.is_file():
+            return local_engine
+    return installed_engine_path(core)
+
+
+def installed_engine_path(core: str) -> Path:
     for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
         try:
             with winreg.OpenKey(hive, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall") as root:
@@ -69,14 +85,14 @@ def engine_path() -> Path:
                             if "Clash Verge" not in name:
                                 continue
                             directory = Path(winreg.QueryValueEx(key, "InstallLocation")[0].strip('"'))
-                            engine = directory / "verge-mihomo.exe"
+                            engine = directory / f"{core}.exe"
                             if engine.is_file():
                                 return engine
                         except OSError:
                             continue
         except OSError:
             continue
-    raise ValueError("未找到 Clash Verge 的代理内核，请检查 Clash Verge 安装。")
+    raise ValueError(f"未找到 Clash Verge 所选的代理内核 {core}.exe，请检查 Clash Verge 安装。")
 
 
 def normalize_name(value: str) -> str:
@@ -159,7 +175,8 @@ class InvalidAssociationTimeZone(ValueError):
     pass
 
 
-def save_association(cache_root: Path, identifier: str, zone: str, ip: str, location: str) -> None:
+def save_association(cache_root: Path, identifier: str, zone: str, ip: str, location: str,
+                     *, select: bool = True) -> None:
     """Store public geography under the existing per-profile state lock."""
     try:
         if not isinstance(zone, str) or not re.fullmatch(r"[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*", zone):
@@ -176,7 +193,8 @@ def save_association(cache_root: Path, identifier: str, zone: str, ip: str, loca
         msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
         try:
             state = read_state(cache_root)
-            state["selected_id"] = identifier
+            if select:
+                state["selected_id"] = identifier
             state["environments"][identifier] = {
                 "timezone": zone, "ip": ip, "location": location,
                 "verified_at": datetime.now(timezone.utc).isoformat(),

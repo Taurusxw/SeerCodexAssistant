@@ -83,16 +83,25 @@ def run(args) -> int:
     remote = git(repo, "remote", "get-url", "origin").decode().strip().rstrip("/")
     if remote != manifest["repository"].rstrip("/"):
         raise ValueError("Cockpit source origin does not match the pinned repository.")
+    target = "FETCH_HEAD"
+    if args.tag:
+        tag_ref = "refs/tags/" + args.tag
+        git(repo, "check-ref-format", tag_ref)
+        if args.offline:
+            target = tag_ref
     if not args.offline:
-        git(repo, "fetch", "--no-tags", "origin", "HEAD")
-    report = inspect(repo, manifest, "FETCH_HEAD")
+        git(repo, "fetch", "--no-tags", "origin", tag_ref if args.tag else "HEAD")
+    report = inspect(repo, manifest, target)
+    if args.tag:
+        report["Release"] = args.tag
     if args.prepare or args.update:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         output = PROJECT_ROOT / ".runtime" / "cockpit-sync" / (stamp + "-" + report["Latest"][:12])
         report["CandidateDir"] = str(prepare(repo, PROJECT_ROOT, manifest, report, output))
         if args.update:
             try:
-                report = update(HELPER_ROOT, manifest, report, output)
+                review = json.loads(args.review.read_text(encoding="utf-8")) if args.review else None
+                report = update(HELPER_ROOT, manifest, report, output, review=review)
             except ReviewRequired as error:
                 report.update(Status="needs_review", Message=str(error))
                 print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -107,7 +116,11 @@ def main() -> int:
     mode.add_argument("--prepare", action="store_true", help="将上游差异和源码快照保存为更新候选")
     mode.add_argument("--update", action="store_true", help="应用补丁、构建、预检并启用源码更新")
     parser.add_argument("--offline", action="store_true", help="比较本地 FETCH_HEAD，省略网络获取")
+    parser.add_argument("--tag", help="比较上游发布标签，与 --offline 一同使用时读取本地标签")
+    parser.add_argument("--review", type=Path, help="使用绑定基线及目标提交的逐文件审核记录")
     args = parser.parse_args()
+    if args.review and not args.update:
+        parser.error("--review requires --update")
     if args.update:
         with update_guard(HELPER_ROOT):
             recover_pending(HELPER_ROOT)

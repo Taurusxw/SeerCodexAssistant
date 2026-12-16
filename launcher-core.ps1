@@ -43,7 +43,11 @@ function Sync-Codex1LaunchSettings {
     Push-Location -LiteralPath $owner
     try {
         $result = & $python -I -B -X utf8 (Join-Path $PSScriptRoot 'instances\config_sync.py') --profile $Layout.ProfileDir
-        if ($LASTEXITCODE -ne 0) { throw "Codex1 配置同步失败（$result）。" }
+        if ($LASTEXITCODE -ne 0) {
+            $detail = try { ($result | ConvertFrom-Json -ErrorAction Stop).error } catch { '' }
+            if (-not $detail) { $detail = '配置同步程序未能完成。' }
+            throw "Codex1 配置同步失败。$detail"
+        }
     } finally {
         Pop-Location
     }
@@ -122,22 +126,34 @@ function Get-CodexProxyGeoInfo {
     if ($Port -lt 1 -or $Port -gt 65535) { return $null }
     $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
     if (-not $curl) { return $null }
-    try {
-        $raw = (& $curl.Source --max-time 8 --silent --show-error --socks5-hostname "127.0.0.1:$Port" 'https://ipinfo.io/json' 2>$null | Out-String).Trim()
-        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($raw)) { return $null }
-        $data = $raw | ConvertFrom-Json
-        if ([string]::IsNullOrWhiteSpace([string]$data.timezone)) { return $null }
-        [pscustomobject]@{
-            Ip = [string]$data.ip
-            City = [string]$data.city
-            Region = [string]$data.region
-            Country = [string]$data.country
-            TimeZone = [string]$data.timezone
-            Organization = [string]$data.org
-        }
-    } catch {
-        return $null
+    # A listening worker may still be establishing its first upstream connection.
+    # Share the original eight seconds across two attempts on the same listener.
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($attempt in 1,2) {
+        if ($attempt -eq 2) { Start-Sleep -Milliseconds 250 }
+        $timeout = [Math]::Floor(8 - $clock.Elapsed.TotalSeconds)
+        if ($timeout -lt 1) { break }
+        if ($attempt -eq 1) { $timeout = 5 }
+        try {
+            # An empty list with a separator survives native argument binding on Windows PowerShell.
+            $raw = (& $curl.Source --disable --max-time $timeout --fail --silent --noproxy ',' --socks5-hostname "127.0.0.1:$Port" 'https://ipinfo.io/json' 2>$null | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or -not $raw) { continue }
+            $data = $raw | ConvertFrom-Json -ErrorAction Stop
+            $address = $null
+            if (-not [Net.IPAddress]::TryParse([string]$data.ip,[ref]$address) -or
+                [string]$data.country -cnotmatch '^[A-Z]{2}$' -or
+                [string]::IsNullOrWhiteSpace([string]$data.timezone)) { continue }
+            return [pscustomobject]@{
+                Ip = [string]$data.ip
+                City = [string]$data.city
+                Region = [string]$data.region
+                Country = [string]$data.country
+                TimeZone = [string]$data.timezone
+                Organization = [string]$data.org
+            }
+        } catch { continue }
     }
+    return $null
 }
 
 function Get-Codex1ProxyCandidates {
@@ -208,6 +224,7 @@ function Get-Codex1ProxyCandidates {
 . (Join-Path $PSScriptRoot 'instances\lifecycle.ps1')
 . (Join-Path $PSScriptRoot 'instances\run-state.ps1')
 . (Join-Path $PSScriptRoot 'instances\registry.ps1')
+. (Join-Path $PSScriptRoot 'instances\taskbar.ps1')
 . (Join-Path $PSScriptRoot 'standalone-helper\package-launcher.ps1')
 
 . (Join-Path $PSScriptRoot 'instances\launch-runtime.ps1')

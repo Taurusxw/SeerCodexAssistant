@@ -54,7 +54,12 @@ def main() -> int:
         if core is not None:core.close()
         if catalog_root is not None:
             os.chdir(PROJECT)
-            remove_query(catalog_root)
+            try:
+                remove_query(catalog_root)
+            except OSError as error:
+                if getattr(error, "winerror", None) != 32:
+                    raise
+                # The caller removes the directory after the SDK process exits.
 
 
 if __name__=='__main__':raise SystemExit(main())

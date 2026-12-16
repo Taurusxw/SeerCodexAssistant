@@ -46,13 +46,18 @@ function Invoke-GitText {
 function Invoke-GitQuiet {
     param(
         [Parameter(Mandatory = $true)][string[]]$Arguments,
-        [Parameter(Mandatory = $true)][string]$WorkingDirectory
+        [Parameter(Mandatory = $true)][string]$WorkingDirectory,
+        [string]$InputText
     )
     Push-Location -LiteralPath $WorkingDirectory
     $nativeErrorPreference = $ErrorActionPreference
     try {
         $ErrorActionPreference = 'Continue'
-        & git @Arguments *> $null
+        if ($PSBoundParameters.ContainsKey('InputText')) {
+            $InputText | & git @Arguments *> $null
+        } else {
+            & git @Arguments *> $null
+        }
         $exitCode = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $nativeErrorPreference
@@ -102,18 +107,18 @@ function Test-AdapterManifest {
         [Parameter(Mandatory = $true)][string]$ExpectedPatchSha256,
         [switch]$RequireFileHashes,
         [string]$AdapterRoot,
-        [string]$ExpectedSandboxProfile
+        [string]$ExpectedSandboxProfile,
+        [string]$ExpectedSandboxNamespace
     )
     if ($null -eq $Manifest -or $Manifest.schema -ne 1 -or $Manifest.version_line -ne $ExpectedVersionLine) { return $false }
     if ($Manifest.timezone_support -ne 'CODEX_TIMEZONE') { return $false }
-    if ($Manifest.capacity_retry_support -ne 'CODEX_CAPACITY_RETRY') { return $false }
     if ($Manifest.patch_sha256 -ne $ExpectedPatchSha256) { return $false }
     if ($ExpectedSandboxProfile -and $Manifest.sandbox_profile -ine $ExpectedSandboxProfile) { return $false }
-    if (-not (Test-Path -LiteralPath $Manifest.cli_path -PathType Leaf)) { return $false }
-    foreach ($path in @($Manifest.code_mode_host_path, $Manifest.windows_sandbox_setup_path, $Manifest.command_runner_path)) {
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
-    }
+    if ($ExpectedSandboxNamespace -and $Manifest.sandbox_namespace -cne $ExpectedSandboxNamespace) { return $false }
     try {
+        foreach ($path in @($Manifest.cli_path, $Manifest.code_mode_host_path, $Manifest.windows_sandbox_setup_path, $Manifest.command_runner_path)) {
+            if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
+        }
         if ($AdapterRoot -and $Manifest.version_line -ne ('codex-cli ' + $Manifest.version)) { return $false }
         $hasFileHashes = if ($Manifest -is [Collections.IDictionary]) { $Manifest.Contains('file_sha256') } else { $null -ne $Manifest.PSObject.Properties['file_sha256'] }
         if ($RequireFileHashes -and -not $hasFileHashes) { return $false }
@@ -138,11 +143,46 @@ function Test-AdapterManifest {
     }
 }
 
+function Publish-VerifiedAdapterCache {
+    param([string]$Pending, [string]$Target, [switch]$ReplaceInvalidCache)
+    $parent = [IO.Path]::GetDirectoryName($Target)
+    $null = Assert-AdapterRetentionPath -Path $Pending -Root $parent
+    $null = Assert-AdapterRetentionPath -Path $Target -Root $parent
+    $retired = $null
+    try {
+        if (Test-Path -LiteralPath $Target) {
+            if (-not $ReplaceInvalidCache) { return $false }
+            $null = Get-AdapterRetentionRuntimeState $Target
+            if (@(Get-AdapterRetentionConsumers @($Target)).Count) { throw '当前增强后台正在被进程使用，已保留原缓存。' }
+            $backupPath = Assert-AdapterRetentionPath -Path ($Target+'.retired-'+[Guid]::NewGuid().ToString('N')) -Root $parent
+            [IO.Directory]::Move($Target, $backupPath)
+            $retired = $backupPath
+        }
+        # Windows can briefly hold staged executables open after copying or validation.
+        $publishTimeout = if ($ReplaceInvalidCache) { 15 } else { 2 }
+        $publishTimer = [Diagnostics.Stopwatch]::StartNew()
+        while ($true) {
+            try { [IO.Directory]::Move($Pending, $Target); return $true }
+            catch {
+                $code = $_.Exception.GetBaseException().HResult -band 0xffff
+                if ($publishTimer.Elapsed.TotalSeconds -ge $publishTimeout -or $code -notin @(5,32,33) -or (Test-Path -LiteralPath $Target)) { throw }
+                Start-Sleep -Milliseconds 100
+            }
+        }
+    } catch {
+        if ($retired) {
+            try { [IO.Directory]::Move($retired, $Target) }
+            catch { throw "增强组件缓存替换中断。原缓存位于 $retired。" }
+        }
+        throw
+    }
+}
+
 function Copy-VerifiedAdapterCache {
     param(
         [string[]]$SeedCacheRoots, [string]$AdapterRoot, [string]$AdapterKey,
         [string]$ExpectedVersionLine, [string]$ExpectedPatchSha256, [switch]$Force,
-        [switch]$ReplaceInvalidCache, [string]$ExpectedSandboxProfile
+        [switch]$ReplaceInvalidCache, [string]$ExpectedSandboxProfile, [string]$ExpectedSandboxNamespace
     )
     if ($Force -or (-not $ReplaceInvalidCache -and (Test-Path -LiteralPath $AdapterRoot))) { return $null }
     $target = [IO.Path]::GetFullPath($AdapterRoot).TrimEnd('\')
@@ -154,7 +194,6 @@ function Copy-VerifiedAdapterCache {
     }
     foreach ($seedRoot in $SeedCacheRoots) {
         $pending = $null
-        $retired = $null
         $publishing = $false
         try {
             $source = [IO.Path]::GetFullPath((Join-Path $seedRoot $AdapterKey)).TrimEnd('\')
@@ -172,7 +211,7 @@ function Copy-VerifiedAdapterCache {
                 if ((Get-Item -LiteralPath $entry -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { $pathsValid = $false; break }
             }
             if (-not $pathsValid) { continue }
-            if (-not (Test-AdapterManifest -Manifest $manifest -ExpectedVersionLine $ExpectedVersionLine -ExpectedPatchSha256 $ExpectedPatchSha256 -ExpectedSandboxProfile $ExpectedSandboxProfile -RequireFileHashes)) { continue }
+            if (-not (Test-AdapterManifest -Manifest $manifest -ExpectedVersionLine $ExpectedVersionLine -ExpectedPatchSha256 $ExpectedPatchSha256 -ExpectedSandboxProfile $ExpectedSandboxProfile -ExpectedSandboxNamespace $ExpectedSandboxNamespace -RequireFileHashes)) { continue }
             [IO.Directory]::CreateDirectory($parent) | Out-Null
             $pending = Join-Path $parent ('.' + $AdapterKey + '.seed-' + [Guid]::NewGuid().ToString('N'))
             if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($pending)) -ine $parent -or (Test-Path -LiteralPath $pending)) { throw 'Invalid adapter staging directory.' }
@@ -192,33 +231,10 @@ function Copy-VerifiedAdapterCache {
             $manifest | Add-Member -NotePropertyName cache_origin -NotePropertyValue 'reused' -Force
             $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $pending 'adapter.json') -Encoding UTF8
             $publishing = $true
-            if (Test-Path -LiteralPath $target) {
-                if (-not $ReplaceInvalidCache) { return $null }
-                $null = Assert-AdapterRetentionPath -Path $target -Root $parent
-                $null = Get-AdapterRetentionRuntimeState $target
-                if (@(Get-AdapterRetentionConsumers @($target)).Count) { throw '当前增强后台正在被进程使用，已保留原缓存。' }
-                $backupPath = Assert-AdapterRetentionPath -Path ($target+'.retired-'+[Guid]::NewGuid().ToString('N')) -Root $parent
-                [IO.Directory]::Move($target, $backupPath)
-                $retired = $backupPath
-            }
-            # Windows can briefly hold the newly copied executables open.
-            $publishTimeout = if ($ReplaceInvalidCache) { 15 } else { 2 }
-            $publishTimer = [Diagnostics.Stopwatch]::StartNew()
-            while ($true) {
-                try { [IO.Directory]::Move($pending, $target); break }
-                catch {
-                    $code = $_.Exception.GetBaseException().HResult -band 0xffff
-                    if ($publishTimer.Elapsed.TotalSeconds -ge $publishTimeout -or $code -notin @(5,32,33) -or (Test-Path -LiteralPath $target)) { throw }
-                    Start-Sleep -Milliseconds 100
-                }
-            }
+            if (-not (Publish-VerifiedAdapterCache -Pending $pending -Target $target -ReplaceInvalidCache:$ReplaceInvalidCache)) { return $null }
             $pending = $null
             return $manifest
         } catch {
-            if ($retired) {
-                try { [IO.Directory]::Move($retired, $target) }
-                catch { throw "增强组件缓存替换中断。原缓存位于 $retired。" }
-            }
             if ($publishing -and $ReplaceInvalidCache) { throw }
             # An unavailable seed falls back to the established build path.
         } finally {
@@ -439,7 +455,8 @@ function Restore-RustLldLinker {
 function Apply-TimeZonePatch {
     param(
         [Parameter(Mandatory = $true)][string]$SourceDirectory,
-        [Parameter(Mandatory = $true)][string]$PatchPath
+        [Parameter(Mandatory = $true)][string]$PatchPath,
+        [string[]]$PatchVariants
     )
     $turnContext = Join-Path $SourceDirectory 'codex-rs\core\src\session\turn_context.rs'
     $worldState = Join-Path $SourceDirectory 'codex-rs\core\src\session\world_state.rs'
@@ -447,12 +464,30 @@ function Apply-TimeZonePatch {
         throw "Codex source layout is missing the session time-context files."
     }
     if (-not (Test-Path -LiteralPath $PatchPath -PathType Leaf)) { throw "Timezone adapter patch is missing: $PatchPath" }
-    if (Invoke-GitQuiet -Arguments @('apply', '--reverse', '--check', '--whitespace=nowarn', $PatchPath) -WorkingDirectory $SourceDirectory) { return }
-    if (-not (Invoke-GitQuiet -Arguments @('apply', '--check', '--whitespace=nowarn', $PatchPath) -WorkingDirectory $SourceDirectory)) {
+    $gitInput = @{WorkingDirectory=$SourceDirectory}
+    $patchArgument = $PatchPath
+    if ($PatchVariants) {
+        $patch = [IO.File]::ReadAllText($PatchPath).Replace("`r`n", "`n")
+        foreach ($variantPath in $PatchVariants) {
+            $variant = [IO.File]::ReadAllText($variantPath).Replace("`r`n", "`n")
+            $header = ($variant -split "`n", 2)[0]
+            if (-not $header.StartsWith('diff --git a/')) { throw "Invalid adapter patch header in $variantPath" }
+            $section = [regex]('(?ms)^' + [regex]::Escape($header) + '\n.*?(?=^diff --git |\z)')
+            $matches = $section.Matches($patch)
+            if ($matches.Count -ne 1) { throw "Expected one adapter patch section for $header" }
+            $match = $matches[0]
+            $patch = $patch.Remove($match.Index, $match.Length).Insert($match.Index, $variant.TrimEnd("`n") + "`n")
+        }
+        $gitInput.InputText = $patch
+        $patchArgument = '-'
+    }
+    if (Invoke-GitQuiet -Arguments @('apply', '--reverse', '--check', '--whitespace=nowarn', $patchArgument) @gitInput) { return }
+    if (-not (Invoke-GitQuiet -Arguments @('apply', '--check', '--whitespace=nowarn', $patchArgument) @gitInput)) {
         throw "Timezone adapter patch no longer applies to this Codex version."
     }
-    & git -C $SourceDirectory apply --whitespace=nowarn $PatchPath *> $null
-    if ($LASTEXITCODE -ne 0) { throw "Applying the timezone adapter patch failed." }
+    if (-not (Invoke-GitQuiet -Arguments @('apply', '--whitespace=nowarn', $patchArgument) @gitInput)) {
+        throw "Applying the timezone adapter patch failed."
+    }
 }
 
 function Invoke-CargoBuild {
@@ -556,19 +591,19 @@ function Invoke-AdapterSmokeTest {
             $tail = (Get-Content -LiteralPath $LogPath -Tail 80) -join "`n"
             throw "后台已编译，时区验收失败。`n$tail"
         }
-        $retryTest = Join-Path $ProjectRoot 'overload\test_relay.py'
-        if (-not (Test-Path -LiteralPath $retryTest -PathType Leaf)) { throw 'The capacity retry acceptance test is missing.' }
+        $relayTest = Join-Path $ProjectRoot 'overload\test_relay.py'
+        if (-not (Test-Path -LiteralPath $relayTest -PathType Leaf)) { throw 'The request relay integration test is missing.' }
         $nativeErrorPreference = $ErrorActionPreference
         try {
             $ErrorActionPreference = 'Continue'
-            & python $retryTest --cli $CliPath 2>&1 | ForEach-Object { $_.ToString() } | Out-File -LiteralPath $LogPath -Append -Encoding UTF8
+            & python $relayTest --cli $CliPath --integration-only 2>&1 | ForEach-Object { $_.ToString() } | Out-File -LiteralPath $LogPath -Append -Encoding UTF8
             $testExitCode = $LASTEXITCODE
         } finally {
             $ErrorActionPreference = $nativeErrorPreference
         }
         if ($testExitCode -ne 0) {
             $tail = (Get-Content -LiteralPath $LogPath -Tail 80) -join "`n"
-            throw "后台已编译，容量重试验收失败。`n$tail"
+            throw "后台已编译，请求中转验收失败。`n$tail"
         }
     } finally {
         $env:CODEX_CLI_PATH = $oldCli
@@ -577,7 +612,7 @@ function Invoke-AdapterSmokeTest {
 }
 
 if ($CacheOnly -and $Force) { throw 'CacheOnly and Force cannot be combined.' }
-if ($ReplaceInvalidCache -and -not $CacheOnly) { throw 'ReplaceInvalidCache requires CacheOnly.' }
+if ($ReplaceInvalidCache -and $Force) { throw 'ReplaceInvalidCache and Force cannot be combined.' }
 $cacheLease=Enter-AdapterCacheLease -CacheRoot $CacheRoot -WaitSeconds $(if($CacheOnly){0}else{2700})
 try {
 Write-Progress -Id 10 -Activity '启动环境' -Status '检查当前版本的编译缓存' -PercentComplete 30
@@ -592,8 +627,11 @@ $safeVersion = Get-VersionSafeName -Value $Version
 $adapterKey = $identity.AdapterKey
 $adapterRoot = Join-Path ([IO.Path]::GetFullPath($CacheRoot)) $adapterKey
 $manifestPath = Get-ManifestPath -AdapterRoot $adapterRoot
-$cacheValidation = @{ExpectedVersionLine=$versionLine;ExpectedPatchSha256=$patchSha256;ExpectedSandboxProfile=$identity.SandboxProfile}
+$cacheValidation = @{ExpectedVersionLine=$versionLine;ExpectedPatchSha256=$patchSha256;ExpectedSandboxProfile=$identity.SandboxProfile;ExpectedSandboxNamespace=$identity.SandboxNamespace}
 if ($ReplaceInvalidCache) {
+    foreach($path in @($adapterRoot,$manifestPath,(Join-Path $adapterRoot 'bin'))){
+        $null=Assert-AdapterRetentionPath -Path $path -Root $CacheRoot
+    }
     $cacheValidation.AdapterRoot = $adapterRoot
     $cacheValidation.RequireFileHashes = $true
 }
@@ -618,10 +656,13 @@ if (-not $Force -and (Test-AdapterManifest -Manifest $existing @cacheValidation)
 $lockName = 'Codex1-Timezone-Adapter-' + ($safeVersion -replace '[^A-Za-z0-9]', '_') + '-' + $patchId
 $mutex = New-Object System.Threading.Mutex($false, "Local\$lockName")
 $hasLock = $false
+$pendingBuild = $null
 try {
     try {
         $hasLock=$mutex.WaitOne(0)
-        if (-not $hasLock -and $CacheOnly) { throw '增强组件正在准备，当前启动使用官方后端。' }
+        if (-not $hasLock -and $CacheOnly) {
+            throw [Management.Automation.ErrorRecord]::new([InvalidOperationException]::new('同版本的后台正在构建，请在构建完成后重试。'),'CodexAdapterCacheBusy',[Management.Automation.ErrorCategory]::ResourceBusy,$adapterKey)
+        }
         if (-not $hasLock) {
             Write-Progress -Id 10 -Activity '启动环境' -Status '等待共享编译 · 另一个实例正在准备同版本' -PercentComplete -1
             $hasLock=$mutex.WaitOne([TimeSpan]::FromMinutes(45))
@@ -647,7 +688,7 @@ try {
     }
 
     Write-Progress -Id 10 -Activity '启动环境' -Status '检查可复用的共享编译结果' -PercentComplete 30
-    $seeded = Copy-VerifiedAdapterCache -SeedCacheRoots $SeedCacheRoots -AdapterRoot $adapterRoot -AdapterKey $adapterKey -ExpectedVersionLine $versionLine -ExpectedPatchSha256 $patchSha256 -ExpectedSandboxProfile $identity.SandboxProfile -Force:$Force -ReplaceInvalidCache:$ReplaceInvalidCache
+    $seeded = Copy-VerifiedAdapterCache -SeedCacheRoots $SeedCacheRoots -AdapterRoot $adapterRoot -AdapterKey $adapterKey -ExpectedVersionLine $versionLine -ExpectedPatchSha256 $patchSha256 -ExpectedSandboxProfile $identity.SandboxProfile -ExpectedSandboxNamespace $identity.SandboxNamespace -Force:$Force -ReplaceInvalidCache:$ReplaceInvalidCache
     if ($seeded) {
         Write-Progress -Id 10 -Activity '启动环境' -Status '编译缓存已复用到本实例' -PercentComplete 85
         [pscustomobject]@{
@@ -659,18 +700,33 @@ try {
         exit 0
     }
 
-    if ($CacheOnly) { throw [Management.Automation.ItemNotFoundException]::new('当前版本没有可用的增强组件缓存，可在“修复”页勾选构建。') }
+    if ($CacheOnly) {
+        throw [Management.Automation.ErrorRecord]::new([Management.Automation.ItemNotFoundException]::new('当前版本尚无通过校验的后台缓存。'),'CodexAdapterCacheMiss',[Management.Automation.ErrorCategory]::ObjectNotFound,$adapterKey)
+    }
 
-    New-Item -ItemType Directory -Force -Path $adapterRoot | Out-Null
+    $buildOutput = $adapterRoot
     # Keep source and binary caches separate for each patch revision. A running
     # Codex process can lock the previous version's binaries on Windows.
     $sourceDirectory = Join-Path (Join-Path ([IO.Path]::GetFullPath($CacheRoot)) 'sources') ("rust-v$Version-p$patchId")
+    if($ReplaceInvalidCache){
+        foreach($tree in @($sourceDirectory,(Join-Path $CacheRoot 'v8'))){
+            $null=Assert-AdapterRetentionPath -Path $tree -Root $CacheRoot
+            if(-not [IO.Directory]::Exists($tree)){continue}
+            foreach($link in @(Get-ChildItem -LiteralPath $tree -Recurse -Force -Attributes ReparsePoint)){
+                if($tree -eq $sourceDirectory -and -not $link.PSIsContainer){continue}
+                $null=Assert-AdapterRetentionPath -Path $link.FullName -Root $CacheRoot
+            }
+        }
+        $pendingBuild=Assert-AdapterRetentionPath -Path (Join-Path $CacheRoot ('.'+$adapterKey+'.seed-'+[Guid]::NewGuid().ToString('N'))) -Root $CacheRoot
+        $buildOutput=$pendingBuild
+    }
+    New-Item -ItemType Directory -Force -Path $buildOutput | Out-Null
     $tag = "rust-v$Version"
     Write-Progress -Id 10 -Activity '启动环境' -Status '准备对应版本的源码与补丁' -PercentComplete -1
     $sourceRevision = Ensure-SourceCheckout -SourceDirectory $sourceDirectory -SourceRoot $SourceRoot -SourceRepo $SourceRepo -Tag $tag
     if ($SandboxProfileDir) { Set-CodexSourceSandboxNamespace -SourceDirectory $sourceDirectory -ProfileDir $SandboxProfileDir }
-    Apply-TimeZonePatch -SourceDirectory $sourceDirectory -PatchPath $patchPath
-    $logPath = Join-Path $adapterRoot 'build.log'
+    Apply-TimeZonePatch -SourceDirectory $sourceDirectory -PatchPath $patchPath -PatchVariants $identity.TimeZonePatchVariants
+    $logPath = Join-Path $buildOutput 'build.log'
     if (Test-Path -LiteralPath $logPath) { Remove-Item -LiteralPath $logPath -Force }
     Invoke-CargoBuild -SourceDirectory $sourceDirectory -LogPath $logPath -CacheRoot $CacheRoot
 
@@ -678,7 +734,7 @@ try {
         if([IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)){$env:CARGO_TARGET_DIR}else{Join-Path (Join-Path $sourceDirectory 'codex-rs') $env:CARGO_TARGET_DIR}
     }else{Join-Path $sourceDirectory 'codex-rs\target'}
     $built = Join-Path $targetRoot 'debug'
-    $stage = Join-Path $adapterRoot 'bin'
+    $stage = Join-Path $buildOutput 'bin'
     New-Item -ItemType Directory -Force -Path $stage | Out-Null
     foreach ($name in @('codex.exe', 'codex-code-mode-host.exe', 'codex-windows-sandbox-setup.exe', 'codex-command-runner.exe')) {
         $source = Join-Path $built $name
@@ -686,8 +742,9 @@ try {
         Copy-Item -LiteralPath $source -Destination (Join-Path $stage $name) -Force
     }
     $projectRoot = Split-Path -Parent $PSScriptRoot
-    Write-Progress -Id 10 -Activity '启动环境' -Status '编译完成，正在验证时区与容量重试' -PercentComplete -1
+    Write-Progress -Id 10 -Activity '启动环境' -Status '编译完成，正在验证时区与请求中转' -PercentComplete -1
     Invoke-AdapterSmokeTest -CliPath (Join-Path $stage 'codex.exe') -TimeZone $TimeZone -ProjectRoot $projectRoot -LogPath $logPath
+    if($pendingBuild -and (Get-CodexVersionLine -CliPath (Join-Path $stage 'codex.exe')) -cne $versionLine){throw '重建后台的 CLI 版本未通过校验。'}
 
     $programHashes = [ordered]@{}
     foreach ($name in @('codex.exe', 'codex-code-mode-host.exe', 'codex-windows-sandbox-setup.exe', 'codex-command-runner.exe')) {
@@ -695,12 +752,12 @@ try {
         if ((Get-Item -LiteralPath $program).Length -eq 0) { throw "Built adapter program is empty: $name" }
         $programHashes[$name] = (Get-FileHash -LiteralPath $program -Algorithm SHA256).Hash
     }
+    $targetBin = Join-Path $adapterRoot 'bin'
     $manifest = [ordered]@{
         schema = 1
         version = $Version
         version_line = $versionLine
         timezone_support = 'CODEX_TIMEZONE'
-        capacity_retry_support = 'CODEX_CAPACITY_RETRY'
         patch_sha256 = $patchSha256
         sandbox_namespace = $identity.SandboxNamespace
         sandbox_profile = $identity.SandboxProfile
@@ -709,12 +766,16 @@ try {
         source_revision = $sourceRevision
         built_at_utc = [DateTime]::UtcNow.ToString('o')
         file_sha256 = $programHashes
-        cli_path = (Join-Path $stage 'codex.exe')
-        code_mode_host_path = (Join-Path $stage 'codex-code-mode-host.exe')
-        windows_sandbox_setup_path = (Join-Path $stage 'codex-windows-sandbox-setup.exe')
-        command_runner_path = (Join-Path $stage 'codex-command-runner.exe')
+        cli_path = (Join-Path $targetBin 'codex.exe')
+        code_mode_host_path = (Join-Path $targetBin 'codex-code-mode-host.exe')
+        windows_sandbox_setup_path = (Join-Path $targetBin 'codex-windows-sandbox-setup.exe')
+        command_runner_path = (Join-Path $targetBin 'codex-command-runner.exe')
     }
-    $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+    $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Get-ManifestPath -AdapterRoot $buildOutput) -Encoding UTF8
+    if($pendingBuild){
+        $null=Publish-VerifiedAdapterCache -Pending $pendingBuild -Target $adapterRoot -ReplaceInvalidCache
+        $pendingBuild=$null
+    }
     Write-Progress -Id 10 -Activity '启动环境' -Status '编译与验证完成' -PercentComplete 85
     [pscustomobject]@{
         Status = 'built'
@@ -729,7 +790,14 @@ try {
         SandboxNamespace = $identity.SandboxNamespace; SandboxProfile = $identity.SandboxProfile
     }
 } finally {
-    if ($hasLock) { $mutex.ReleaseMutex() | Out-Null }
-    $mutex.Dispose()
+    try {
+        if($pendingBuild -and [IO.Directory]::Exists($pendingBuild)){
+            $pendingBuild=Assert-AdapterRetentionPath -Path $pendingBuild -Root $CacheRoot
+            Remove-Item -LiteralPath $pendingBuild -Recurse -Force
+        }
+    } finally {
+        if ($hasLock) { $mutex.ReleaseMutex() | Out-Null }
+        $mutex.Dispose()
+    }
 }
 } finally {$cacheLease.ReleaseMutex();$cacheLease.Dispose()}

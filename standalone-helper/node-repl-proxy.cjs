@@ -1,10 +1,9 @@
 'use strict';
 
-const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
-const path = require('node:path');
 const { SocksClient } = require('socks');
+const { SocksProxyAgent } = require('socks-proxy-agent');
 const { Agent, buildConnector, setGlobalDispatcher } = require('undici');
 
 const proxyUrl = process.env.ALL_PROXY || process.env.all_proxy || process.env.HTTPS_PROXY || process.env.HTTP_PROXY;
@@ -19,29 +18,6 @@ if (!process.env.TZ) {
   throw new Error('The isolated Node runtime requires an IANA timezone.');
 }
 new Intl.DateTimeFormat('en-US', { timeZone: process.env.TZ });
-
-function findSocksProxyAgent() {
-  const roots = String(process.env.NODE_REPL_NODE_MODULE_DIRS || '')
-    .split(';')
-    .map(value => value.trim())
-    .filter(Boolean);
-  for (const root of roots) {
-    const bundle = path.join(root, 'playwright-core', 'lib', 'utilsBundle.js');
-    if (!fs.existsSync(bundle)) continue;
-    try {
-      const loaded = require(bundle);
-      if (typeof loaded.SocksProxyAgent === 'function') return loaded.SocksProxyAgent;
-    } catch {
-      // Try the next configured module directory.
-    }
-  }
-  return null;
-}
-
-const SocksProxyAgent = findSocksProxyAgent();
-if (!SocksProxyAgent) {
-  throw new Error('The isolated Node runtime cannot load its SOCKS proxy agent.');
-}
 
 const agent = new SocksProxyAgent(proxyUrl);
 

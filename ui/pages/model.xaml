@@ -1,34 +1,53 @@
 <WorkspacePage xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-  <TabItem Header="模型检测" AutomationProperties.HelpText="检测当前实例的模型指纹">
+  <TabItem Header="模型检测" AutomationProperties.HelpText="对照推理模式或检测模型指纹">
     <ScrollViewer x:Name="ModelTraceScroll" Style="{StaticResource PageScroll}">
       <StackPanel Margin="0,0,0,12">
         <TextBlock Text="模型检测" Style="{StaticResource PageTitle}" />
-        <TextBlock Text="生成一次独立测试回答，在本机分析模型指纹。检测计入所选账号的推理额度。" Style="{StaticResource PageIntro}" />
+        <TextBlock Text="检测使用独立的临时对话，计入所选账号的推理额度。" Style="{StaticResource PageIntro}" />
         <Border Padding="12,10" Style="{StaticResource PanelCard}">
           <StackPanel>
-            <TextBlock Text="固定检测模型" Style="{StaticResource MetaLabel}" />
-            <TextBlock x:Name="ModelTraceModelText" Text="正在读取检测配置…" FontWeight="SemiBold" />
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="12"/><ColumnDefinition Width="140"/></Grid.ColumnDefinitions>
+              <StackPanel>
+                <TextBlock Text="检测模型" Style="{StaticResource MetaLabel}" />
+                <ComboBox x:Name="ModelTracePicker" MaxDropDownHeight="260" AutomationProperties.Name="选择当前实例要检测的模型" />
+              </StackPanel>
+              <StackPanel Grid.Column="2">
+                <TextBlock Text="检测方式" Style="{StaticResource MetaLabel}" />
+                <ComboBox x:Name="ModelTraceMethod" SelectedValuePath="Tag" AutomationProperties.Name="检测方式">
+                  <ComboBoxItem x:Name="ModelTraceCompareOption" Tag="comparison" Content="推理对照" />
+                  <ComboBoxItem Tag="fingerprint" Content="模型指纹" />
+                </ComboBox>
+              </StackPanel>
+            </Grid>
             <TextBlock x:Name="ModelTraceConfigText" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,5,0,0" />
           </StackPanel>
         </Border>
         <TextBlock x:Name="ModelTraceStatusText" Text="等待检测" FontWeight="SemiBold" Margin="0,12,0,4" AutomationProperties.LiveSetting="Polite" />
         <TextBlock x:Name="ModelTraceDetailText" FontSize="12" Foreground="{DynamicResource MutedBrush}" AutomationProperties.LiveSetting="Polite" />
-        <ProgressBar x:Name="ModelTraceProgress" Minimum="0" Maximum="1" Height="5" Margin="0,8,0,0" Visibility="Collapsed" Foreground="{DynamicResource AccentBrush}" AutomationProperties.Name="单次模型指纹采样进度" />
+        <ProgressBar x:Name="ModelTraceProgress" Minimum="0" Maximum="1" Height="5" Margin="0,8,0,0" Visibility="Collapsed" Foreground="{DynamicResource AccentBrush}" AutomationProperties.Name="模型检测进度" />
         <Border x:Name="ModelTraceResultPanel" Visibility="Collapsed" Margin="0,14,0,0" Padding="12,10" Style="{StaticResource PanelCard}">
           <StackPanel>
+            <TextBlock x:Name="ModelTraceResultLabel" Text="最近一次检测" Style="{StaticResource MetaLabel}" />
             <TextBlock x:Name="ModelTraceWinnerText" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,7" />
             <TextBlock x:Name="ModelTraceComparisonText" FontWeight="SemiBold" />
+            <StackPanel x:Name="ModelTraceChecks" Visibility="Collapsed" Margin="0,6,0,2">
+              <TextBlock x:Name="ModelTracePersistentText" Margin="0,2" />
+              <TextBlock x:Name="ModelTraceMaxText" Margin="0,2" />
+              <TextBlock x:Name="ModelTraceSignalText" Margin="0,5,0,2" Foreground="{DynamicResource MutedBrush}" FontSize="12" />
+            </StackPanel>
             <TextBlock x:Name="ModelTraceResultMeta" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,4,0,8" />
-            <TextBlock Text="概率反映指纹库中各候选的相对匹配程度。库外模型也会归到已有候选。" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,10" />
+            <StackPanel x:Name="ModelTraceRanks">
+            <TextBlock x:Name="ModelTraceRankSummary" FontSize="12" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,10" />
             <Grid Margin="0,0,0,6">
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
               </Grid.ColumnDefinitions>
               <TextBlock Text="候选模型" FontSize="12" Foreground="{DynamicResource MutedBrush}" />
-              <TextBlock Grid.Column="1" Text="相对归因概率" FontSize="12" Foreground="{DynamicResource MutedBrush}" />
+              <TextBlock Grid.Column="1" Text="归因概率" FontSize="12" Foreground="{DynamicResource MutedBrush}" />
             </Grid>
-            <ItemsControl x:Name="ModelTraceResults" AutomationProperties.Name="候选模型与相对归因概率">
+            <ItemsControl x:Name="ModelTraceResults" AutomationProperties.Name="候选模型与归因概率">
               <ItemsControl.ItemTemplate>
                 <DataTemplate>
                   <Grid Margin="0,0,0,8">
@@ -44,6 +63,7 @@
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
+            </StackPanel>
           </StackPanel>
         </Border>
       </StackPanel>

@@ -30,6 +30,14 @@ try {
     Assert-View ($saved.SelectedId -eq 'ea-us' -and $saved.Source -eq 'clash' -and $saved.Version -eq '0.166.0-alpha.5.1') 'A local selection did not survive reopening.'
     $state=Read-CodexLauncherJson (Join-Path $first 'clash-runtime\environments.json')
     Assert-View ($state.selected_id -eq '365vpn-jp' -and $state.environments.'365vpn-jp'.timezone -eq 'Asia/Tokyo') 'Display preferences changed the validated runtime association.'
+    $rows=@($rows | Where-Object EnvironmentId -ne 'ea-us')
+    Write-FixtureJson (Join-Path $first 'clash-runtime\catalog-cache.json') @{schema=1;candidates=$rows}
+    $missing=Get-CodexLauncherSavedView -ProfileDir $first
+    Assert-View ($missing.SelectedId -eq 'ea-us' -and $missing.ClashId -eq 'ea-us' -and -not @($missing.Candidates | Where-Object Id -eq 'ea-us').Count) 'A missing Clash candidate was replaced while restoring the display.'
+    Save-CodexLauncherView -ProfileDir $first -SelectedId 365vpn-jp -Source 365vpn -ClashId ea-us -RegionId 365vpn-jp
+    $otherSource=Get-CodexLauncherSavedView -ProfileDir $first
+    Assert-View ($otherSource.Source -eq '365vpn' -and $otherSource.ClashId -eq 'ea-us') 'A saved source change lost the separate Clash selection.'
+    Save-CodexLauncherView -ProfileDir $first -SelectedId ea-us -Source clash -ClashId ea-us -RegionId 365vpn-jp -Version '0.166.0-alpha.5.1'
     Save-CodexLauncherView -ProfileDir $second -SelectedId 365vpn-us -Source 365vpn -RegionId 365vpn-us -Version '0.166.0-alpha.5.1'
     $other=Get-CodexLauncherSavedView -ProfileDir $second
     Assert-View ($other.SelectedId -eq '365vpn-us' -and $other.Source -eq '365vpn') 'A separate instance did not restore its own source.'

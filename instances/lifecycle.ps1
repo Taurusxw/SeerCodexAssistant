@@ -25,7 +25,7 @@ function Test-Codex1LifecycleMainProcess {
     if($Process.Name -ine 'ChatGPT.exe'){return $false}
     if(Get-Command Test-Codex1InstanceMainProcess -ErrorAction SilentlyContinue){return Test-Codex1InstanceMainProcess -Process $Process -Layout $Layout}
     # Compatibility for the original isolated layout while callers update their instance helpers.
-    return ((Test-Codex1InstanceProcess $Process $Layout) -and $Process.CommandLine -notmatch '(?i)(?:^|\s)"?--type(?:=|\s)')
+    return ((Test-Codex1InstanceProcess $Process $Layout) -and -not (Get-Codex1CommandLineValue $Process.CommandLine 'type' -Present))
 }
 
 function Get-Codex1LifecycleTree {
@@ -38,8 +38,8 @@ function Get-Codex1LifecycleTree {
     foreach($process in $Snapshot){$byId[[int]$process.ProcessId]=$process}
     foreach($process in $Snapshot){
         if($process.Name -ine 'ChatGPT.exe'){continue}
-        $main=$process.CommandLine -notmatch '(?i)(?:^|\s)"?--type(?:=|\s)'
-        $explicit=$process.CommandLine -match '(?i)--user-data-dir(?:=|\s)'
+        $main=-not (Get-Codex1CommandLineValue $process.CommandLine 'type' -Present)
+        $explicit=Get-Codex1CommandLineValue $process.CommandLine 'user-data-dir' -Present
         if(($main -and -not (Test-Codex1LifecycleMainProcess $process $Layout)) -or ($explicit -and -not (Test-Codex1InstanceProcess $process $Layout))){$excluded[[int]$process.ProcessId]=$true}
     }
     do{
@@ -238,9 +238,10 @@ function New-Codex1CloseResult {
 }
 
 function Get-Codex1LifecycleStatus {
-    param([string]$ProfileDir=(Join-Path $env:USERPROFILE '.codex1'),[string]$LegacyRoot=(Join-Path $env:USERPROFILE '.cockpit_tools'))
+    param([string]$ProfileDir=(Join-Path $env:USERPROFILE '.codex1'),[string]$LegacyRoot=(Join-Path $env:USERPROFILE '.cockpit_tools'),[object[]]$ProcessSnapshot)
     $layout=Get-Codex1InstanceLayout -ProfileDir $ProfileDir -LegacyRoot $LegacyRoot
-    $tree=Get-Codex1LifecycleTree $layout @(Get-Codex1ProcessSnapshot)
+    if(-not $PSBoundParameters.ContainsKey('ProcessSnapshot')){$ProcessSnapshot=@(Get-Codex1ProcessSnapshot)}
+    $tree=Get-Codex1LifecycleTree $layout $ProcessSnapshot
     $visible=@($tree.Roots|Where-Object {Test-Codex1VisibleMainWindow (Get-Codex1ProcessIdentity $_)}).Count -gt 0
     [pscustomobject]@{
         Running=[bool]$tree.Records.Count;ProcessCount=$tree.Records.Count;RootCount=$tree.Roots.Count
@@ -251,6 +252,34 @@ function Get-Codex1LifecycleStatus {
         Status=if($tree.Records.Count){'running'}else{'not_running'}
         Message=if(-not $tree.Records.Count){'当前实例未运行。'}elseif($visible){'当前实例正在运行。'}else{'窗口已关闭，后台仍在运行。'}
     }
+}
+
+function Stop-Codex1LaunchedProcess {
+    param($Layout,$Identity,[ValidateRange(0,30)][double]$TimeoutSeconds=3)
+    $snapshot=@(Get-Codex1ProcessSnapshot)
+    if(-not @($snapshot|Where-Object {Test-Codex1ProcessIdentity $_ $Identity}).Count){return $true}
+    $tree=Get-Codex1LifecycleTree $Layout $snapshot
+    if(-not @($tree.Roots|Where-Object {Test-Codex1ProcessIdentity $_ $Identity}).Count){return $false}
+    $targets=@($tree.Records|Where-Object {
+        $_.RootProcessId -eq $Identity.ProcessId -and $_.RootCreationTime -ceq $Identity.CreationTime
+    })
+    Invoke-Codex1ProcessAction -Identity $Identity -Force
+    $deadline=[DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    do{
+        $tree=Get-Codex1LifecycleTree $Layout @(Get-Codex1ProcessSnapshot) $targets -ExpandKnown
+        $targets=@($tree.Records|Where-Object {
+            $_.RootProcessId -eq $Identity.ProcessId -and $_.RootCreationTime -ceq $Identity.CreationTime
+        })
+        if(-not $targets.Count){return $true}
+        foreach($target in $targets){Invoke-Codex1ProcessAction -Identity $target -Force}
+        $remaining=@(Get-Codex1ProcessSnapshot)
+        if(-not @($remaining|Where-Object {
+            $process=$_
+            @($targets|Where-Object {Test-Codex1ProcessIdentity $process $_}).Count
+        }).Count){return $true}
+        if([DateTime]::UtcNow -ge $deadline){return $false}
+        Start-Sleep -Milliseconds 80
+    }while($true)
 }
 
 function Close-Codex1Instance {

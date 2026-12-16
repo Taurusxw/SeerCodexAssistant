@@ -85,7 +85,7 @@ Read-ChatBridgeState -StateDirectory {quote(self.directory)} | ConvertTo-Json -D
         self.assertIn("读取", result["error"])
         self.assertEqual(status.read_bytes(), original)
 
-    def test_saved_startup_preference_is_available_without_a_live_service(self):
+    def test_credentials_and_legacy_preferences_never_enable_startup(self):
         states = self.invoke("", body=f"""
 $states=@((Read-ChatBridgeState -StateDirectory {quote(self.directory)}).resume_on_launch)
 [IO.File]::WriteAllText({quote(self.directory / 'tunnel.json')}, '{{"tunnel_id":"tunnel_fixture01234567"}}')
@@ -96,7 +96,7 @@ $states+=(Read-ChatBridgeState -StateDirectory {quote(self.directory)}).resume_o
 $states+=(Read-ChatBridgeState -StateDirectory {quote(self.directory)}).resume_on_launch
 ConvertTo-Json -InputObject $states -Compress
 """)
-        self.assertEqual(states, [False, True, False, True])
+        self.assertEqual(states, [False] * 4)
 
     def test_repeated_commands_release_process_handles(self):
         result = self.invoke("print('{\"phase\":\"ready\"}')\n", body="""

@@ -44,7 +44,7 @@ try{
     $actionImplementation=${function:Invoke-ChatBridgeUiAction}
     function Invoke-ChatBridgeUiAction {param([string]$Action);$script:initialBridgeAction=$Action}
     Initialize-LauncherChatBridge -Window $window -StateDirectory $fixture
-    Assert-ChatUi ($script:initialBridgeAction -eq 'restore') 'Opening the assistant does not restore the saved connection.'
+    Assert-ChatUi (-not $script:initialBridgeAction -and -not $window.FindName('ChatTunnelSettings').IsExpanded) 'Opening the assistant ran a bridge command or exposed tunnel settings.'
     Assert-ChatUi (-not $script:chatBridgeTimer.IsEnabled) 'Chat bridge started polling while hidden and idle.'
     Set-Item -Path Function:Invoke-ChatBridgeUiAction -Value $actionImplementation
     $script:chatBridgeTimer.Stop()
@@ -64,9 +64,11 @@ try{
     Assert-ChatUi (-not $window.FindName('ChatStartButton').IsEnabled -and $window.FindName('ChatStopButton').IsEnabled) 'Wrong runtime actions.'
     Save-ChatRender 'chat-default' 984 661
     Save-ChatRender 'chat-minimum' 504 520
+    $window.FindName('ChatTunnelSettings').IsExpanded=$true
     $window.FindName('ChatBridgeScroll').ScrollToEnd()
     Save-ChatRender 'chat-settings-minimum' 504 520
     $window.FindName('ChatBridgeScroll').ScrollToHome()
+    $window.FindName('ChatTunnelSettings').IsExpanded=$false
     $state.tunnel_ready=$true;$state.tunnel_configured=$true;$state.tunnel_id='tunnel_fixture01234567'
     Set-ChatBridgeView $state
     Assert-ChatUi ($window.FindName('ChatTunnelId').Text -eq $state.tunnel_id) 'The saved tunnel was not loaded.'
@@ -243,19 +245,19 @@ function Invoke-ChatBridgeCommand {
     Refresh-ChatBridgeUi
     Assert-ChatUi ($window.FindName('ChatBridgeDetail').Text -eq '接入后台未返回结果，请重试。') 'A failed worker with no result was silently ignored.'
     Save-ChatRender 'chat-worker-failed' 504 520
-    # An exited service can still have automatic recovery enabled.
+    # Legacy opt-ins must remain idle until an explicit start.
     $script:chatBridgeUiError='';$script:fixtureStartFailure=$false
     [IO.File]::WriteAllText((Join-Path $fixture 'status.json'),'{"pid":2147483647,"created":0,"phase":"failed","local_ready":false,"tunnel_ready":false,"error":"本地服务已退出。"}')
     [IO.File]::WriteAllText((Join-Path $fixture 'startup.json'),'{"enabled":true}')
     Refresh-ChatBridgeUi
-    Assert-ChatUi ($window.FindName('ChatStopButton').IsEnabled -and $window.FindName('ChatStartButton').IsEnabled) 'An exited service prevented disabling its automatic recovery.'
-    Assert-ChatUi ($window.FindName('ChatLocalState').Text -match '自动恢复') 'The idle state concealed its saved recovery preference.'
-    Save-ChatRender 'chat-recovery-enabled' 984 661
-    Save-ChatRender 'chat-recovery-enabled-minimum' 504 520
+    Assert-ChatUi (-not $window.FindName('ChatStopButton').IsEnabled -and $window.FindName('ChatStartButton').IsEnabled) 'A legacy preference activated the stopped service.'
+    Assert-ChatUi (-not $script:chatBridgeState.resume_on_launch -and -not $window.FindName('ChatTunnelSettings').IsExpanded) 'Saved credentials enabled startup or expanded settings.'
+    Save-ChatRender 'chat-stopped' 984 661
+    Save-ChatRender 'chat-stopped-minimum' 504 520
     $script:fixtureBridgeCalls.Clear()
-    $window.FindName('ChatStopButton').RaiseEvent((New-Object Windows.RoutedEventArgs([Windows.Controls.Button]::ClickEvent)))
+    $window.FindName('ChatStartButton').RaiseEvent((New-Object Windows.RoutedEventArgs([Windows.Controls.Button]::ClickEvent)))
     Finish-ConnectionFixture
-    Assert-ChatUi (($script:fixtureBridgeCalls -join ',') -eq 'stop' -and -not $script:chatBridgeState.resume_on_launch -and -not $window.FindName('ChatStopButton').IsEnabled) 'Stopping an exited service did not disable recovery and update its control.'
+    Assert-ChatUi (($script:fixtureBridgeCalls -join ',') -eq 'start') 'Manual startup did not dispatch exactly once.'
     [pscustomobject]@{Status='passed';Checks=$script:checks;Output=$output}
 }finally{
     if($script:chatBridgeTimer){$script:chatBridgeTimer.Stop()}

@@ -1,5 +1,7 @@
 ﻿# Vendor modules are retained verbatim. Scope adapters below own all write decisions.
 $script:Codex1RepairRoot = $PSScriptRoot
+. (Join-Path $PSScriptRoot 'status.ps1')
+. (Join-Path $PSScriptRoot 'shared-contract.ps1')
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'instances\lifecycle.ps1')
 . (Join-Path $PSScriptRoot 'sandbox-access.ps1')
 . (Join-Path $PSScriptRoot 'sandbox-isolation.ps1')
@@ -19,8 +21,10 @@ Import-Codex1RuntimeRepair
 $script:Codex1VendorLineageMetadata = ${function:Get-LineageMetadata}
 
 function Add-RepairResult {
-    param([string]$Name, [ValidateSet('ok','fixed','attention','failed','skipped')][string]$State, [string]$Message)
-    [void]$script:RepairResults.Add([pscustomobject]@{ Name=$Name; State=$State; Message=$Message })
+    param([string]$Name, [ValidateSet('ok','fixed','attention','failed','skipped')][string]$State, [string]$Message, [switch]$RequiredForLaunch)
+    $item=[pscustomobject]@{ Name=$Name; State=$State; Message=$Message }
+    if($RequiredForLaunch){$item | Add-Member -NotePropertyName RequiredForLaunch -NotePropertyValue $true}
+    [void]$script:RepairResults.Add($item)
     $labels=@{ok='正常';fixed='已修复';attention='待处理';failed='失败';skipped='未执行'}
     Write-Information -MessageData ('[{0}] {1}：{2}' -f $labels[$State],$Name,$Message) -Tags 'CodexRepairLog' -InformationAction Continue
 }
@@ -57,13 +61,15 @@ function Backup-RepairFile {
 
 function Get-LineageMetadata {
     param([string]$Path)
+    # Desktop stores some rollout paths with a Windows extended-length drive prefix.
+    if($Path -match '^\\\\\?\\[A-Za-z]:\\'){$Path=$Path.Substring(4)}
     Assert-Codex1RepairPath $Path
     & $script:Codex1VendorLineageMetadata -Path $Path
 }
 
 function Get-RunningCodexDesktop {
-    $state = Get-Codex1LifecycleStatus -ProfileDir $script:Codex1RepairProfile
-    if ($state.Running) { [pscustomobject]@{ Name='当前实例'; ProcessCount=$state.ProcessCount } }
+    $state = Get-Codex1RepairLifecycleStatus -ProfileDir $script:Codex1RepairProfile
+    if ($state.Running -or $state.WriteBlocked) { [pscustomobject]@{ Name='当前实例'; ProcessCount=$state.ProcessCount } }
 }
 
 function Repair-NodeReplPaths {
@@ -113,11 +119,15 @@ function Repair-CodexNativeProxy {
     try{
         $config=Get-Content -LiteralPath $path -Raw -Encoding UTF8|ConvertFrom-Json -ErrorAction Stop
         if($config.schema_version -ne 1 -or $config.timezone -notmatch '^[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*$'){throw 'invalid'}
+        if($config.PSObject.Properties['launch_mode'] -and $config.launch_mode -cnotin @('basic','enhanced')){throw 'invalid'}
         if(-not $config.http_proxy -or $config.http_proxy -cne $config.https_proxy -or $config.http_proxy -cne $config.all_proxy){throw 'invalid'}
         $proxy=$null
         if(-not [Uri]::TryCreate([string]$config.http_proxy,[UriKind]::Absolute,[ref]$proxy)){throw 'invalid'}
-        if($proxy.Scheme -notin @('socks5','socks5h') -or -not $proxy.IsLoopback -or $proxy.Host -notin @('localhost','127.0.0.1','[::1]','::1') -or $proxy.Port -lt 1 -or $proxy.Port -gt 65535 -or $proxy.UserInfo -or $proxy.Query -or $proxy.Fragment -or $proxy.AbsolutePath -notin @('','/')){throw 'invalid'}
-        Add-RepairResult '原生请求代理' ok '本实例运行配置的时区格式与本地 Socks 代理地址有效。'
+        $schemes=@('socks5','socks5h')
+        if($config.launch_mode -ceq 'basic'){$schemes+='http'}
+        if($proxy.Scheme -notin $schemes -or -not $proxy.IsLoopback -or $proxy.Host -notin @('localhost','127.0.0.1','[::1]','::1') -or $proxy.Port -lt 1 -or $proxy.Port -gt 65535 -or $proxy.UserInfo -or $proxy.Query -or $proxy.Fragment -or $proxy.AbsolutePath -notin @('','/') -or $proxy.OriginalString -notmatch ':[0-9]+/?$'){throw 'invalid'}
+        $protocol=if($proxy.Scheme -eq 'http'){'HTTP'}else{'SOCKS'}
+        Add-RepairResult '原生请求代理' ok ("本实例运行配置的时区格式和本地 $protocol 代理地址有效。")
     }catch{Add-RepairResult '原生请求代理' attention '本实例的启动运行配置无效，下次选择线路启动时将重新生成。'}
 }
 
@@ -126,50 +136,89 @@ function Get-Codex1RepairProjectRoot {
 }
 
 function Repair-Codex1ActiveAdapter {
-    param([string]$ConfigRoot,[bool]$AllowWrite=$true,[switch]$BuildAdapter,$Package)
-    if($script:CodexAssistantPortableRoot){
-        Add-RepairResult '实际时区后台' skipped '便携版使用官方后端。'
-        return
-    }
-    $project=Get-Codex1RepairProjectRoot
-    if($Package){$installed=Get-CodexInstalledVersion -Package $Package}else{$installed=Get-CodexInstalledVersion}
-    $version=[string]$installed.Version
-    if($version -notmatch '^[A-Za-z0-9._+-]+$'){throw '当前 Codex 版本号无效，无法重建时区后台。'}
-    $builder=Join-Path $project 'adapter\build-adapter.ps1'
-    $patch=Join-Path $project 'adapter\timezone-adapter.patch'
-    $source=Join-Path $project 'upstream'
-    foreach($file in @($builder,$patch)){if(-not (Test-Path -LiteralPath $file -PathType Leaf)){throw '实际后台的构建脚本或时区补丁缺失，请恢复助手项目文件。'}}
-    $cache=Join-Path $ConfigRoot 'adapters'
-    Assert-Codex1RepairPath $cache
-    $sandboxProfile=if(Get-CodexSandboxOwnership){$ConfigRoot}else{''}
-    $identity=Get-CodexAdapterBuildIdentity -Version $version -PatchPath $patch -SandboxProfileDir $sandboxProfile
-    $keepKey=$identity.AdapterKey
-    $adapterRoot=Join-Path $cache $keepKey
-    Assert-Codex1RepairPath $adapterRoot
+    param([string]$ConfigRoot,[bool]$AllowWrite=$true,[switch]$BuildAdapter,$Package,[string]$EnvironmentId)
+    $required=$false
     $lease=$null
-    if($AllowWrite){
-        . (Join-Path $project 'adapter\cache-retention.ps1')
-        $lease=Enter-AdapterCacheLease -CacheRoot $cache
-    }
     try{
-        $ready=Test-Codex1ActiveAdapterCache -AdapterRoot $adapterRoot -Version $version -Patch $patch -SandboxProfileDir $sandboxProfile
-        if($ready){
-            Add-RepairResult '实际时区后台' ok '当前版本的增强后台已通过完整性校验。'
-        }elseif(-not $AllowWrite){
-            Add-RepairResult '实际时区后台' attention '当前版本的增强后台缺失或校验失败。关闭实例后可在修复页准备增强后台。'
-        }else{
-            $ready=Repair-Codex1AdapterFiles -AdapterRoot $adapterRoot -Version $version -Builder $builder -SourceRoot $source -SandboxProfileDir $sandboxProfile -BuildAdapter:$BuildAdapter
-        }
-        if(-not $AllowWrite){return}
-        if(-not $ready){
-            Add-RepairResult '增强后台缓存清理' skipped '当前版本的增强后台尚未通过校验。'
+        $ownership=Get-CodexSandboxOwnership
+        $profile=[IO.Path]::GetFullPath($ConfigRoot).TrimEnd('\')
+        $required=[bool]($ownership -and $profile -ine $ownership.ProfileDir)
+        if($script:CodexAssistantPortableRoot){
+            if($required){
+                Add-RepairResult '实际时区后台' attention 'Windows 沙盒已绑定到另一实例。请使用支持独立沙盒的本机版，或选择已绑定的实例。' -RequiredForLaunch
+            }else{
+                if(-not $Package){$Package=Get-CodexDesktopPackage}
+                if(-not (Get-CodexDesktopBundledCliPath -Package $Package)){throw '当前安装包缺少可用的官方后端。'}
+                Add-RepairResult '实际时区后台' skipped '便携版使用官方后端。'
+                Add-RepairResult '官方后端' ok '已找到当前安装包的官方后端。'
+            }
             return
         }
-        try{
-            if($installed.Package.PackageFullName -and (Get-CodexDesktopPackage).PackageFullName -cne $installed.Package.PackageFullName){
-                Add-RepairResult '增强后台缓存清理' skipped 'Codex 已切换安装包，本次保留各版本缓存。'
+        $prepare=$AllowWrite -and $BuildAdapter
+        $optionalMessage='保底模式使用安装包自带的官方后台。'
+        $cache=Join-Path $profile 'adapters'
+        Assert-Codex1RepairPath $cache
+        if(-not ($required -or $prepare) -and -not [IO.Directory]::Exists($cache)){
+            Add-RepairResult '实际时区后台' skipped $optionalMessage
+            return
+        }
+        $sandboxProfile=if($ownership){$profile}else{''}
+        $project=Get-Codex1RepairProjectRoot
+        if($Package){$installed=Get-CodexInstalledVersion -Package $Package}else{$installed=Get-CodexInstalledVersion}
+        $version=[string]$installed.Version
+        if($version -notmatch '^[A-Za-z0-9._+-]+$'){throw '当前 Codex 版本号无效，无法准备后台。'}
+        $builder=Join-Path $project 'adapter\build-adapter.ps1'
+        $patch=Join-Path $project 'adapter\timezone-adapter.patch'
+        $source=Join-Path $project 'upstream'
+        if(-not [IO.File]::Exists($patch)){throw '实际后台的时区补丁缺失，请恢复助手项目文件。'}
+        $identity=Get-CodexAdapterBuildIdentity -Version $version -PatchPath $patch -SandboxProfileDir $sandboxProfile
+        $keepKey=$identity.AdapterKey
+        $adapterRoot=Join-Path $cache $keepKey
+        Assert-Codex1RepairPath $adapterRoot
+        if($AllowWrite){
+            . (Join-Path $project 'adapter\cache-retention.ps1')
+            $lease=Enter-AdapterCacheLease -CacheRoot $cache
+        }
+        $status='cached'
+        if(-not (Test-Codex1ActiveAdapterCache -AdapterRoot $adapterRoot -Version $version -Identity $identity)){
+            if(-not $prepare){
+                if($required){
+                    Add-RepairResult 'Windows 沙盒' attention '保底模式使用官方后台。当前高权限沙盒登记在另一个实例，本实例没有匹配版本的独立沙盒。'
+                }else{
+                    Add-RepairResult '实际时区后台' skipped $optionalMessage
+                }
                 return
             }
+            if(-not [IO.File]::Exists($builder)){throw '实际后台的构建脚本缺失，请恢复助手项目文件。'}
+            if($installed.Package.PackageFullName -and (Get-CodexDesktopPackage).PackageFullName -cne $installed.Package.PackageFullName){
+                throw '开始准备后台前 Codex 切换了安装包，请对当前版本重新检查。'
+            }
+            $status=Repair-Codex1AdapterFiles -AdapterRoot $adapterRoot -Version $version -Builder $builder -SourceRoot $source -SandboxProfileDir $sandboxProfile -Identity $identity -RequiredForLaunch:$required -EnvironmentId $EnvironmentId
+        }
+        if($installed.Package.PackageFullName -and (Get-CodexDesktopPackage).PackageFullName -cne $installed.Package.PackageFullName){
+            Add-RepairResult '实际时区后台' attention '修复期间 Codex 切换了安装包，请对当前版本重新检查。' -RequiredForLaunch:$required
+            if($AllowWrite){Add-RepairResult '增强后台缓存清理' skipped 'Codex 已切换安装包，本次保留各版本缓存。'}
+            return
+        }
+        $message=if($required){
+            switch($status){
+                'built' {'已构建当前版本所需的独立沙盒后台，并通过完整性校验。'}
+                'seeded' {'已复用通过校验且匹配当前实例和版本的独立沙盒后台。'}
+                'cached' {'当前版本所需的独立沙盒后台已通过完整性校验。'}
+            }
+        }else{
+            switch($status){
+                'built' {'已重建实际启动使用的 CLI 和辅助程序，并通过完整性校验。'}
+                'seeded' {'已复用通过校验且匹配当前实例和版本的增强后台。'}
+                'cached' {'当前版本的增强后台已通过完整性校验。'}
+            }
+        }
+        Add-RepairResult '实际时区后台' $(if($status -eq 'cached'){'ok'}else{'fixed'}) $message -RequiredForLaunch:($required -and $BuildAdapter)
+        if(-not $AllowWrite){return}
+        if($required -and -not $BuildAdapter){
+            return [pscustomobject]@{CliPath=(Join-Path $adapterRoot 'bin\codex.exe');SandboxNamespace=$identity.SandboxNamespace}
+        }
+        try{
             Write-Progress -Id 10 -ParentId 20 -Activity '增强后台缓存' -Status '清理旧版本和失败产物' -PercentComplete -1
             $cleanup=Invoke-AdapterCacheRetention -CacheRoot $cache -KeepKey $keepKey
             if($cleanup){
@@ -180,13 +229,18 @@ function Repair-Codex1ActiveAdapter {
                 Add-RepairResult '增强后台缓存清理' ok '没有需要清理的旧缓存。'
             }
         }catch{Add-RepairResult '增强后台缓存清理' attention $_.Exception.Message}
+        if($required){
+            [pscustomobject]@{CliPath=(Join-Path $adapterRoot 'bin\codex.exe');SandboxNamespace=$identity.SandboxNamespace}
+        }
+    }catch{
+        Add-RepairResult '实际时区后台' attention $_.Exception.Message -RequiredForLaunch:$required
     }finally{
         if($lease){$lease.ReleaseMutex();$lease.Dispose()}
     }
 }
 
 function Repair-Codex1AdapterFiles {
-    param([string]$AdapterRoot,[string]$Version,[string]$Builder,[string]$SourceRoot,[switch]$BuildAdapter,[string]$SandboxProfileDir)
+    param([string]$AdapterRoot,[string]$Version,[string]$Builder,[string]$SourceRoot,[string]$SandboxProfileDir,$Identity,[switch]$RequiredForLaunch,[string]$EnvironmentId)
     $cache=Split-Path -Parent $AdapterRoot
     $builderArgs=@{Version=$Version;TimeZone='UTC';CacheRoot=$cache;SourceRoot=$SourceRoot}
     if($SandboxProfileDir){$builderArgs.SandboxProfileDir=$SandboxProfileDir}
@@ -194,18 +248,9 @@ function Repair-Codex1AdapterFiles {
     try {
         $reuse=& $Builder @builderArgs -CacheOnly -SeedCacheRoots @(Get-CodexAdapterSeedRoots) -ReplaceInvalidCache
     } catch [Management.Automation.ItemNotFoundException] {}
-    if($reuse -and $reuse.Status -eq 'seeded'){
-        Add-RepairResult '实际时区后台' fixed '已复用其他实例通过验证的同版本增强后台。'
-        return $true
-    }
-    if($reuse -and $reuse.Status -eq 'cached'){
-        Add-RepairResult '实际时区后台' ok '当前版本的增强后台已通过完整性校验。'
-        return $true
-    }
-    if(-not $BuildAdapter){
-        if($SandboxProfileDir){Add-RepairResult '实际时区后台' attention '当前版本缺少独立沙盒后台，请勾选“Windows 沙盒”执行修复。'}
-        else{Add-RepairResult '实际时区后台' skipped '当前版本没有可用缓存，可用官方后端启动。需要增强功能时，可勾选“编译增强后台”。'}
-        return $false
+    if($reuse){
+        if($reuse.Status -notin @('cached','seeded')){throw '后台缓存检查返回了无法识别的结果。'}
+        if(Test-Codex1ActiveAdapterCache -AdapterRoot $AdapterRoot -Version $Version -Identity $Identity){return [string]$reuse.Status}
     }
     if(-not (Test-Path -LiteralPath $SourceRoot -PathType Container)){throw '实际后台的本地源码缺失，请恢复助手项目文件。'}
     if(@(Get-AdapterRetentionConsumers @($AdapterRoot)).Count){throw '当前增强后台正在被进程使用，已保留原缓存。'}
@@ -227,16 +272,15 @@ function Repair-Codex1AdapterFiles {
         $backup=if($exists){Backup-RepairFile $path}else{$null}
         [void]$originals.Add([pscustomobject]@{Path=$path;Existed=$exists;Backup=$backup})
     }
-    # Force runs the existing build, isolated timezone smoke test, and capacity acceptance test.
+    # Force replaces the invalid cache and runs the builder's existing smoke tests.
     # UTC belongs only to the local smoke test; the user's runtime configuration is untouched.
     try{
-        $result=& $Builder @builderArgs -Force
-        if($null -eq $result -or $result.Status -ne 'built'){throw '实际时区后台重建未通过，请查看构建日志。'}
-        foreach($name in @('codex.exe','codex-code-mode-host.exe','codex-windows-sandbox-setup.exe','codex-command-runner.exe')){
-            $path=Join-Path $adapterRoot ('bin\'+$name)
-            Assert-Codex1RepairPath $path
-            if(-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0){throw '实际时区后台重建后的组件不完整，请查看构建日志。'}
+        if($RequiredForLaunch){Write-Information '正在编译当前版本启动所需的独立沙盒后台。' -Tags 'CodexRepairLog' -InformationAction Continue}
+        $result=Invoke-CodexBuildWithProxy -EnvironmentId $EnvironmentId -RouteProfileDir (Split-Path -Parent $cache) -Action {
+            & $Builder @builderArgs -Force
         }
+        if($null -eq $result -or $result.Status -ne 'built'){throw '实际时区后台重建未通过，请查看构建日志。'}
+        if(-not (Test-Codex1ActiveAdapterCache -AdapterRoot $AdapterRoot -Version $Version -Identity $Identity)){throw '重建的后台未通过完整性校验。'}
     }catch{
         $failure=$_.Exception.Message
         $restoreFailures=New-Object 'System.Collections.Generic.List[string]'
@@ -255,19 +299,17 @@ function Repair-Codex1AdapterFiles {
         }
         throw ('后台重建未完成，原后台文件与清单已恢复。'+$failure)
     }
-    Add-RepairResult '实际时区后台' fixed '已重建实际启动使用的 CLI 和辅助程序，并通过时区与容量重试验收。'
-    return $true
+    return 'built'
 }
 
 function Test-Codex1ActiveAdapterCache {
-    param([string]$AdapterRoot,[string]$Version,[string]$Patch,[string]$SandboxProfileDir)
+    param([string]$AdapterRoot,[string]$Version,$Identity)
     try{
         $manifestPath=Join-Path $AdapterRoot 'adapter.json'
         Assert-Codex1RepairPath $manifestPath
         $manifest=Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8|ConvertFrom-Json
-        $identity=Get-CodexAdapterBuildIdentity -Version $Version -PatchPath $Patch -SandboxProfileDir $SandboxProfileDir
-        if($SandboxProfileDir -and $manifest.sandbox_profile -ine $identity.SandboxProfile){return $false}
-        if($manifest.schema -ne 1 -or $manifest.version -ne $Version -or $manifest.version_line -ne ('codex-cli '+$Version) -or $manifest.timezone_support -ne 'CODEX_TIMEZONE' -or $manifest.capacity_retry_support -ne 'CODEX_CAPACITY_RETRY' -or $manifest.patch_sha256 -ine $identity.PatchSha256){return $false}
+        if($identity.SandboxProfile -and ($manifest.sandbox_profile -ine $identity.SandboxProfile -or $manifest.sandbox_namespace -cne $identity.SandboxNamespace)){return $false}
+        if($manifest.schema -ne 1 -or $manifest.version -ne $Version -or $manifest.version_line -ne ('codex-cli '+$Version) -or $manifest.timezone_support -ne 'CODEX_TIMEZONE' -or $manifest.patch_sha256 -ine $identity.PatchSha256){return $false}
         $programs=[ordered]@{cli_path='codex.exe';code_mode_host_path='codex-code-mode-host.exe';windows_sandbox_setup_path='codex-windows-sandbox-setup.exe';command_runner_path='codex-command-runner.exe'}
         foreach($field in $programs.Keys){
             $name=$programs[$field];$expected=Join-Path $AdapterRoot ('bin\'+$name)
@@ -281,15 +323,15 @@ function Test-Codex1ActiveAdapterCache {
 function Test-Codex1Authentication {
     param([string]$ConfigRoot)
     $path=Join-Path $ConfigRoot 'auth.json'
-    if(-not [IO.File]::Exists($path)){Add-RepairResult '登录信息' attention '未找到 auth.json，请通过原有入口登录。';return}
+    if(-not [IO.File]::Exists($path)){Add-RepairResult '登录信息' attention '未找到 auth.json。使用 Cockpit 账号时，可在“启动与运行”页应用账号。';return}
     try{
         $auth=[IO.File]::ReadAllText($path)|ConvertFrom-Json -ErrorAction Stop
         $key=$auth.PSObject.Properties['OPENAI_API_KEY'];$tokens=$auth.PSObject.Properties['tokens']
         $valid=($key -and $key.Value -is [string] -and -not [string]::IsNullOrWhiteSpace($key.Value))
         if($tokens -and $tokens.Value){foreach($name in @('access_token','refresh_token')){$value=$tokens.Value.PSObject.Properties[$name];if($value -and $value.Value -is [string] -and -not [string]::IsNullOrWhiteSpace($value.Value)){$valid=$true}}}
         if($valid){Add-RepairResult '登录信息' ok '登录文件可读取，包含账号凭据。'}
-        else{Add-RepairResult '登录信息' attention '登录文件中未找到可用的账号凭据，请重新登录。'}
-    }catch{Add-RepairResult '登录信息' attention '登录文件格式损坏，请通过原有入口重新登录。'}
+        else{Add-RepairResult '登录信息' attention '登录文件缺少账号凭据。使用 Cockpit 账号时，请在“启动与运行”页重新应用。'}
+    }catch{Add-RepairResult '登录信息' attention '登录文件格式损坏。使用 Cockpit 账号时，请在“启动与运行”页重新应用。'}
 }
 
 function Test-Codex1ResourceUse {
@@ -306,16 +348,19 @@ function Test-Codex1ResourceUse {
     Add-RepairResult '后台占用' $(if($bytes -ge 4GB -or $nodes -ge 30){'attention'}else{'ok'}) ('当前实例及子进程 {0} 个，工作集约 {1:N1} GB，Node 工具进程 {2} 个。' -f $count,($bytes/1GB),$nodes)
 }
 
-function Get-CodexSharedRuntimeUsers {
-    @(Get-CimInstance Win32_Process -ErrorAction Stop|Where-Object {$_.Name -eq 'ChatGPT.exe' -or ($_.Name -eq 'codex.exe' -and $_.ExecutablePath -match '(?i)\\(?:OpenAI\\Codex|adapters)\\')})
-}
-
 function Repair-Codex1SharedRuntime {
-    param([string]$SourceDirectory,[string[]]$CliNames)
-    if(@(Get-CodexSharedRuntimeUsers).Count){throw '共享运行文件仍被 Codex 使用；请关闭 Codex、Codex1 及其后台后重试。'}
+    param($Package)
+    if(@(Get-CodexSharedRuntimeUsers).Count){throw '共享运行文件仍被 Codex 使用。退出占用这些文件的实例及其后台后重试。'}
+    $contract=Get-Codex1SharedRuntimeContract -Package $Package
+    $SourceDirectory=$contract.Resources
+    $CliNames=$contract.CliNames
+    if(@($CliNames | Where-Object {-not [IO.File]::Exists((Join-Path $SourceDirectory $_))}).Count){
+        throw '当前安装包缺少共享运行文件清单中的组件。'
+    }
+    if($Package.PackageFullName -and (Get-CodexDesktopPackage).PackageFullName -cne $Package.PackageFullName){
+        throw 'Codex 已切换安装包，请重新检查共享运行文件。'
+    }
     $shared=Join-Path $env:LOCALAPPDATA 'OpenAI\Codex'
-    # Import locally so vendor recursive Node/rg calls stay inside the shared repair.
-    . (Join-Path $script:Codex1RepairRoot 'vendor\runtime-cache.ps1')
     $groups=@(@{Source=$SourceDirectory;Names=$CliNames;Root=(Join-Path $shared 'bin')})
     if(Test-Path -LiteralPath (Join-Path $SourceDirectory 'rg.exe')){$groups+=@{Source=$SourceDirectory;Names=@('rg.exe');Root=(Join-Path $shared 'bin')}}
     $node=Join-Path $SourceDirectory 'cua_node'
@@ -337,53 +382,107 @@ function Repair-Codex1SharedRuntime {
         }
     }
     if(@(Get-CodexSharedRuntimeUsers).Count){throw 'Codex 已开始使用共享运行文件，本次未替换文件。'}
+    if($Package.PackageFullName -and (Get-CodexDesktopPackage).PackageFullName -cne $Package.PackageFullName){
+        throw 'Codex 已切换安装包，请重新检查共享运行文件。'
+    }
     $options=@{SourceDirectory=$SourceDirectory;DestinationRoot=(Join-Path $shared 'bin');CliNames=$CliNames;IncludeNode=(Test-Path -LiteralPath (Join-Path $node 'manifest.json'));IncludeRipgrep=(Test-Path -LiteralPath (Join-Path $SourceDirectory 'rg.exe'))}
-    $result=Repair-CodexDesktopRuntimeCache @options
+    $result=& {
+        # Keep vendor functions and strict mode local to the recursive shared writes.
+        . (Join-Path $script:Codex1RepairRoot 'vendor\runtime-cache.ps1')
+        Repair-CodexDesktopRuntimeCache @options
+    }
     $count=$result.RepairedFiles
     if($result.NodeRuntime){$count+=$result.NodeRuntime.RepairedFiles};if($result.RipgrepRuntime){$count+=$result.RipgrepRuntime.RepairedFiles}
     Add-RepairResult '桌面共享运行文件' $(if($count){'fixed'}else{'ok'}) ("已校验桌面共用的 CLI、Node 和搜索组件，补齐 $count 个文件。")
 }
 
+function Invoke-Codex1ReadOnlyDatabaseCheck {
+    param([string[]]$Paths,[scriptblock]$Action)
+    $handles=[Collections.Generic.List[IO.FileStream]]::new()
+    try{
+        foreach($path in $Paths){
+            Assert-Codex1RepairPath $path
+            try{
+                $file=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+            }catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException]{
+                return 'missing'
+            }
+            $handles.Add($file)
+            # A read-only SQLite connection can create WAL sidecars if a concurrent close removes them.
+            # Keep the existing files open without sharing delete until the diagnostic finishes.
+            $file.Position=18
+            if($file.ReadByte() -eq 2 -or $file.ReadByte() -eq 2){
+                foreach($suffix in @('-wal','-shm')){
+                    $sidecar=$path+$suffix
+                    Assert-Codex1RepairPath $sidecar
+                    try{
+                        $handles.Add([IO.File]::Open($sidecar,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite))
+                    }catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException]{
+                        return 'incompleteWal'
+                    }
+                }
+            }
+        }
+        $null=& $Action
+        return 'checked'
+    }finally{
+        foreach($handle in $handles){$handle.Dispose()}
+    }
+}
+
 function Invoke-Codex1ReadOnlyChecks {
-    param([string]$ConfigRoot)
-    Add-RepairResult '运行状态' ok '当前实例运行中，本次仅检查。'
+    param([string]$ConfigRoot,[switch]$Running,[string]$WriteBlockedReason)
+    if($WriteBlockedReason){Add-RepairResult '运行状态' attention $WriteBlockedReason}
+    elseif($Running){Add-RepairResult '运行状态' ok '当前实例运行中，本次仅检查。'}
+    else{Add-RepairResult '运行状态' ok '当前实例已退出，继续按所选操作仅检查。'}
+    $labels=@{adapter='实际时区后台';components='启动组件';config='用户配置';history='会话历史';projection='聊天分支缓存';proxy='原生请求代理';transport='会话长连接';models='模型可用性';auth='登录信息';resources='后台占用'}
+    $logsDb=Join-Path $ConfigRoot 'logs_2.sqlite'
+    $dbChecks=@{
+        projection=@{Paths=@((Join-Path $ConfigRoot 'thread_history_1.sqlite'),(Join-Path $ConfigRoot 'state_5.sqlite'));Action={Repair-CodexProjection -ConfigRoot $ConfigRoot -AllowWrite $false};MissingState='ok';MissingMessage='当前版本没有此历史投影缓存。'}
+        transport=@{Paths=@($logsDb);Action={Test-CodexRecentTransport -ConfigRoot $ConfigRoot};MissingState='attention';MissingMessage='未找到本地连接日志，本次未完成模型连接诊断。'}
+        models=@{Paths=@($logsDb);Action={Test-CodexModelAvailability -ConfigRoot $ConfigRoot};MissingState='attention';MissingMessage='未找到本地连接日志，本次未完成容量、模型列表和 429 诊断。'}
+    }
     foreach($operation in @('adapter','components','config','history','projection','proxy','transport','models','auth','resources')){
         try{
+            if($dbChecks.ContainsKey($operation)){
+                $check=$dbChecks[$operation]
+                switch(Invoke-Codex1ReadOnlyDatabaseCheck -Paths $check.Paths -Action $check.Action){
+                    missing {Add-RepairResult $labels[$operation] $check.MissingState $check.MissingMessage}
+                    incompleteWal {Add-RepairResult $labels[$operation] skipped 'SQLite 的 WAL 辅助文件不齐，读取可能创建新文件。关闭实例后，可用“检查并修复”完成此项。'}
+                }
+                continue
+            }
             switch($operation){
                 adapter {Repair-Codex1ActiveAdapter -ConfigRoot $ConfigRoot -AllowWrite $false}
                 components {Test-Codex1LaunchComponents}
                 config {Repair-NodeReplPaths -ConfigRoot $ConfigRoot -Runtime $null -AllowWrite $false}
                 history {$null=Repair-CodexHistory -ConfigRoot $ConfigRoot -AllowWrite $false}
-                projection {$null=Repair-CodexProjection -ConfigRoot $ConfigRoot -AllowWrite $false}
                 proxy {Repair-CodexNativeProxy -ConfigRoot $ConfigRoot -AllowWrite $false}
-                transport {Test-CodexRecentTransport -ConfigRoot $ConfigRoot}
-                models {Test-CodexModelAvailability -ConfigRoot $ConfigRoot}
                 auth {Test-Codex1Authentication -ConfigRoot $ConfigRoot}
                 resources {Test-Codex1ResourceUse -ConfigRoot $ConfigRoot}
             }
-        }catch{Add-RepairResult (@{adapter='实际时区后台';components='启动组件';config='用户配置';history='会话历史';projection='聊天分支缓存';proxy='原生请求代理';transport='会话长连接';models='模型可用性';auth='登录信息';resources='后台占用'}[$operation]) attention $_.Exception.Message}
+        }catch{Add-RepairResult $labels[$operation] attention $_.Exception.Message}
     }
 }
 
 function Test-Codex1LaunchComponents {
+    param([switch]$CheckEnhanced)
     $project=Get-Codex1RepairProjectRoot
     try{
         $helper=Get-CodexPackageHelper
         if(-not $helper -or -not (Test-Path -LiteralPath $helper -PathType Leaf)){throw '包启动助手缺失，请恢复助手项目文件。'}
         Add-RepairResult '包启动助手' ok '活动包启动助手已通过现有启用配置校验。'
     }catch{Add-RepairResult '包启动助手' attention $_.Exception.Message}
-    if($script:CodexAssistantPortableRoot){
-        Add-RepairResult '官方后端' ok '便携版使用已安装的官方后端。'
-        return
-    }
+    if($script:CodexAssistantPortableRoot){return}
     $groups=@(
-        @{Name='Node 时区包装器';Files=@('standalone-helper\target\release\node-runtime-v4\codex-node-repl-zone.exe','standalone-helper\target\release\node-runtime-v4\node-repl-proxy.cjs','standalone-helper\node_modules\undici\package.json','standalone-helper\node_modules\socks\package.json')},
-        @{Name='容量重试包装器';Files=@('standalone-helper\target\release\capacity-runtime-v1\codex-overload-backend.exe','third_party\codex-overload-fix\relay\relay.py','strict-network\.venv\pyvenv.cfg')}
+        @{Name='Node 时区包装器';Files=@('standalone-helper\target\release\node-runtime-v4\codex-node-repl-zone.exe','standalone-helper\target\release\node-runtime-v4\node-repl-proxy.cjs','standalone-helper\node_modules\undici\package.json','standalone-helper\node_modules\socks\package.json','standalone-helper\node_modules\socks-proxy-agent\package.json')},
+        @{Name='请求中转组件';Files=@('standalone-helper\target\release\relay-runtime-v2\codex-overload-backend.exe','third_party\codex-overload-fix\relay\relay.py','strict-network\.venv\pyvenv.cfg')}
     )
     foreach($group in $groups){
         $missing=@($group.Files|Where-Object {-not (Test-Path -LiteralPath (Join-Path $project $_) -PathType Leaf)})
-        if($missing.Count){Add-RepairResult $group.Name attention ('缺少所需组件：'+($missing -join '、')+'。请恢复助手项目文件。')}
-        else{Add-RepairResult $group.Name ok '所需启动组件文件齐全。'}
+        if(-not $missing.Count){Add-RepairResult $group.Name ok '增强启动组件文件齐全。'}
+        elseif($CheckEnhanced){Add-RepairResult $group.Name attention ('缺少增强启动组件：'+($missing -join '、')+'。请恢复助手项目文件。')}
+        else{Add-RepairResult $group.Name skipped '基础启动无需此增强组件。'}
     }
 }
 function New-Codex1RepairSummary {
@@ -428,26 +527,27 @@ function Start-CodexSandboxRepairProcess {
 }
 
 function Repair-CodexSandbox {
-    param([string]$CliPath,[string]$ConfigRoot,[string]$StateRoot,[string]$RunRoot)
+    param([string]$CliPath,[string]$ConfigRoot,[string]$StateRoot,[string]$RunRoot,$Adapter)
     $sandboxNamespace=''
-    if(-not $CliPath -or -not [IO.File]::Exists($CliPath)){throw '未找到可用的官方 CLI，需先修复官方运行文件。'}
     foreach($path in @($ConfigRoot,$StateRoot,$RunRoot)){Assert-Codex1RepairPath $path}
-    if(Get-CodexSandboxOwnership){
-        $project=Get-Codex1RepairProjectRoot
-        $installed=Get-CodexInstalledVersion
-        $adapter=& (Join-Path $project 'adapter\build-adapter.ps1') -Version $installed.Version -TimeZone UTC -CacheRoot (Join-Path $ConfigRoot 'adapters') -SourceRoot (Join-Path $project 'upstream') -SandboxProfileDir $ConfigRoot -CacheOnly
-        if($LASTEXITCODE -ne 0 -or -not $adapter.SandboxNamespace){throw '独立沙盒后台尚未通过校验。'}
-        $CliPath=$adapter.CliPath
-        $sandboxNamespace=[string]$adapter.SandboxNamespace
+    $ownership=Get-CodexSandboxOwnership
+    if($ownership -and $ConfigRoot -ine $ownership.ProfileDir){
+        if(-not $Adapter -or -not $Adapter.SandboxNamespace){throw '高权限沙盒已登记在另一个实例，当前实例没有可单独初始化的沙盒。'}
+        $CliPath=$Adapter.CliPath
+        Assert-Codex1RepairPath $CliPath
+        $sandboxNamespace=[string]$Adapter.SandboxNamespace
     }
+    if(-not $CliPath -or -not [IO.File]::Exists($CliPath)){throw '未找到可用的 CLI，需先修复运行文件。'}
     Write-Information '正在核对 Windows 沙盒的持续维护权限。' -Tags 'CodexRepairLog' -InformationAction Continue
     $access=Repair-Codex1SandboxAccess -ConfigRoot $ConfigRoot
     $probeRoot=Join-Path $RunRoot 'sandbox-probe'
     Assert-Codex1RepairPath $probeRoot
     [void][IO.Directory]::CreateDirectory($probeRoot)
     $result=Invoke-CodexSandboxRepairSession -CliPath $CliPath -ConfigRoot $ConfigRoot -ProbeRoot $probeRoot
+    if(-not $result.SetupCompleted -or -not $result.ReadWriteVerified -or ($sandboxNamespace -and $result.Mode -ne 'elevated')){throw '沙盒初始化或工作区读写验证未完成。'}
     if((Get-CodexSandboxBinOwnerSid (Join-Path $ConfigRoot '.sandbox-bin')) -ne 'S-1-5-18'){throw '官方初始化后，沙盒持续维护权限核对失败。'}
     $isolation=Test-Codex1SandboxIsolation -CliPath $CliPath -ConfigRoot $ConfigRoot -ProbeRoot $probeRoot -SandboxNamespace $sandboxNamespace
+    if(-not $isolation.ReadOnlyVerified -or -not $isolation.LoopbackPolicyVerified){throw '沙盒只读限制或本机网络策略验证未完成。'}
     Add-RepairResult 'Windows 沙盒' fixed '沙盒初始化、文件读写、只读限制和本机网络策略检查通过。'
     [pscustomobject]@{MaintenanceOwnerSid=$access.OwnerSid;AclBackupPath=$access.BackupPath;Mode=$result.Mode;SetupCompleted=$result.SetupCompleted;ReadWriteVerified=$result.ReadWriteVerified;ReadOnlyVerified=$isolation.ReadOnlyVerified;NetworkIsolationVerified=$isolation.NetworkIsolationVerified;ProbeRoot=$probeRoot}
 }
@@ -457,13 +557,13 @@ function Invoke-Codex1Repair {
         [string]$ProfileDir=(Join-Path $env:USERPROFILE '.codex1'),
         [string]$EnvironmentId, [switch]$SkipNetwork, [switch]$RepairSandbox, [switch]$RepairSharedRuntime,
         [ValidateNotNullOrEmpty()][string]$InstanceName='Codex实例',
-        [switch]$BuildAdapter
+        [switch]$BuildAdapter, [switch]$ReadOnly
     )
     $script:RepairResults=New-Object 'System.Collections.Generic.List[object]'
     $script:RepairBackups=New-Object 'System.Collections.Generic.List[object]'
     $script:Codex1RepairProfile=[IO.Path]::GetFullPath($ProfileDir).TrimEnd('\')
     $script:RepairRunRoot=$null
-    $script:Codex1RepairReadOnly=$false
+    $script:Codex1RepairReadOnly=[bool]$ReadOnly
     $mutex=New-Object Threading.Mutex($false,(Get-CodexInstanceLockName -ProfileDir $script:Codex1RepairProfile))
     $held=$false; $fatal=$false; $runtime=$null; $reportPath=$null; $textPath=$null
     try {
@@ -473,9 +573,10 @@ function Invoke-Codex1Repair {
         if(-not $held){throw '当前实例正在启动、关闭或修复，请稍后重试。'}
         if(-not (Test-Path -LiteralPath $script:Codex1RepairProfile -PathType Container)){throw '当前实例资料目录不存在。'}
         Assert-Codex1RepairPath $script:Codex1RepairProfile
-        if((Get-Codex1LifecycleStatus -ProfileDir $script:Codex1RepairProfile).Running){
+        $lifecycle=Get-Codex1RepairLifecycleStatus -ProfileDir $script:Codex1RepairProfile
+        if($ReadOnly -or $lifecycle.Running -or $lifecycle.WriteBlocked){
             $script:Codex1RepairReadOnly=$true
-            Invoke-Codex1ReadOnlyChecks -ConfigRoot $script:Codex1RepairProfile
+            Invoke-Codex1ReadOnlyChecks -ConfigRoot $script:Codex1RepairProfile -Running:$lifecycle.Running -WriteBlockedReason $lifecycle.WriteBlockedReason
             $status=if(@($script:RepairResults|Where-Object State -eq 'attention').Count){'attention'}else{'completed'}
             return New-Codex1RepairSummary $status
         }
@@ -519,22 +620,14 @@ function Invoke-Codex1Repair {
             Add-RepairResult '官方备用组件' $(if($count -gt 0){'fixed'}else{'ok'}) ('已校验实例专用运行目录，补齐 {0} 个文件。' -f $count)
             if($RepairSharedRuntime){
                 try{
-                    if($cliDirectory -ine $resources){throw '当前安装包的共享运行文件布局需要适配。'}
-                    $contract=Get-CodexResolverContract -Resources $resources
-                    if(@($contract.CliNames | Where-Object {-not [IO.File]::Exists((Join-Path $resources $_))}).Count){
-                        throw '当前安装包缺少共享运行文件清单中的组件。'
-                    }
-                    if($package.PackageFullName -and (Get-CodexDesktopPackage).PackageFullName -cne $package.PackageFullName){
-                        throw 'Codex 已切换安装包，请重新检查共享运行文件。'
-                    }
-                    Repair-Codex1SharedRuntime -SourceDirectory $resources -CliNames $contract.CliNames
+                    Repair-Codex1SharedRuntime -Package $package
                 }catch{Add-RepairResult '桌面共享运行文件' attention $_.Exception.Message}
             }
         } catch {Add-RepairResult '官方备用组件' attention $_.Exception.Message}
-        Write-Codex1RepairProgress 3 '维护增强后台缓存'
-        try{Repair-Codex1ActiveAdapter -ConfigRoot $script:Codex1RepairProfile -BuildAdapter:($BuildAdapter -or ($RepairSandbox -and [bool](Get-CodexSandboxOwnership))) -Package $package}catch{Add-RepairResult '实际时区后台' attention $_.Exception.Message}
+        Write-Codex1RepairProgress 3 '检查启动后台与缓存'
+        $adapter=Repair-Codex1ActiveAdapter -ConfigRoot $script:Codex1RepairProfile -BuildAdapter:$BuildAdapter -Package $package -EnvironmentId $EnvironmentId
         Write-Codex1RepairProgress 4 '检查启动组件'
-        Test-Codex1LaunchComponents
+        Test-Codex1LaunchComponents -CheckEnhanced:$BuildAdapter
         $step=4
         foreach($operation in @('config','history','projection','proxy','transport','models')){
             $step++
@@ -556,8 +649,11 @@ function Invoke-Codex1Repair {
         Write-Codex1RepairProgress 12 '检查 Windows 沙盒选项'
         if($RepairSandbox){
             try {
-                if(-not $runtime){throw '请先恢复官方运行文件，再修复 Windows 沙盒。'}
-                $null=Repair-CodexSandbox -CliPath $runtime.Path -ConfigRoot $script:Codex1RepairProfile -StateRoot (Join-Path $owned 'repair-sandbox-state') -RunRoot $script:RepairRunRoot
+                $state=Get-Codex1RepairLifecycleStatus -ProfileDir $script:Codex1RepairProfile
+                if($state.WriteBlocked){throw $state.WriteBlockedReason}
+                if($state.Running){throw '当前实例已启动，请关闭实例及其后台后再修复 Windows 沙盒。'}
+                if($package.PackageFullName -and (Get-CodexDesktopPackage).PackageFullName -cne $package.PackageFullName){throw '修复期间 Codex 切换了安装包，请重新检查后再初始化沙盒。'}
+                $null=Repair-CodexSandbox -CliPath $runtime.Path -ConfigRoot $script:Codex1RepairProfile -StateRoot (Join-Path $owned 'repair-sandbox-state') -RunRoot $script:RepairRunRoot -Adapter $adapter
             } catch {Add-RepairResult 'Windows 沙盒' attention $_.Exception.Message}
         }else{Add-RepairResult 'Windows 沙盒' skipped '未执行。'}
         Write-Codex1RepairProgress 13 '检查独立线路'
@@ -579,8 +675,21 @@ function Invoke-Codex1Repair {
             try {
                 if(-not (Get-Command Test-Codex1Environment -ErrorAction SilentlyContinue)){throw '线路检测接口尚未加载。'}
                 $network=Test-Codex1Environment -EnvironmentId $EnvironmentId -ProfileDir $script:Codex1RepairProfile
-                if($network.Status -ne 'validated'){throw '所选线路未通过连接检查。'}
-                Add-RepairResult '线路连接' ok ('所选线路出口：{0}；时区：{1}。' -f $network.GeoIp,$network.TimeZone)
+                $state=if($network.Status -eq 'validated'){'ok'}else{'attention'}
+                $location='所选线路出口 {0}，时区 {1}。' -f $network.GeoIp,$network.TimeZone
+                if($network.TransportChecks){
+                    $checks=foreach($protocol in @('Http','WebSocket')){
+                        $check=$network.TransportChecks.$protocol
+                        $name=if($protocol -eq 'Http'){'HTTP'}else{$protocol}
+                        $status=if($check.Ok){'通过'}elseif($check.Status -eq 'fail'){'失败'}else{'未能验证'}
+                        if($check.Detail){"$name $status · $($check.Detail)"}else{"$name $status"}
+                    }
+                    Add-RepairResult '线路连接' $state ((@($location)+$checks) -join ' ')
+                }elseif($state -eq 'ok'){
+                    Add-RepairResult '线路连接' ok $location
+                }else{
+                    Add-RepairResult '线路连接' attention '所选线路未通过连接检查。'
+                }
             }catch{Add-RepairResult '线路连接' attention $_.Exception.Message}
         }
     } catch {$fatal=$true;Add-RepairResult '修复执行' failed $_.Exception.Message}
@@ -601,16 +710,4 @@ function Invoke-Codex1Repair {
     }
     New-Codex1RepairSummary $status $reportPath $textPath $script:RepairRunRoot
     } finally {if($held){$mutex.ReleaseMutex()};$mutex.Dispose()}
-}
-
-function Get-Codex1RepairHistory {
-    param([string]$ProfileDir=(Join-Path $env:USERPROFILE '.codex1'),[ValidateRange(1,100)][int]$Limit=10)
-    $root=Join-Path ([IO.Path]::GetFullPath($ProfileDir)) 'assistant-instance\repair-reports'
-    if(-not (Test-Path -LiteralPath $root -PathType Container)){return @()}
-    foreach($directory in @(Get-ChildItem -LiteralPath $root -Directory|Sort-Object LastWriteTimeUtc -Descending|Select-Object -First $Limit)){
-        $path=Join-Path $directory.FullName 'report.json'
-        if(-not (Test-Path -LiteralPath $path -PathType Leaf)){continue}
-        try{$report=Get-Content -LiteralPath $path -Raw -Encoding UTF8|ConvertFrom-Json}catch{continue}
-        [pscustomobject]@{CheckedAt=$report.CheckedAt;InstanceName=$(if($report.PSObject.Properties['InstanceName']){$report.InstanceName}else{'Codex实例'});Status=$report.Status;FixedCount=$report.FixedCount;PendingCount=$report.PendingCount;ReportPath=$path;ReportTextPath=(Join-Path $directory.FullName '检查结果.txt');ReportDirectory=$directory.FullName}
-    }
 }

@@ -1,9 +1,22 @@
 ﻿$ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'cache-retention.ps1')
+. (Join-Path $PSScriptRoot 'sandbox-runtime.ps1')
+$patchPath=Join-Path $PSScriptRoot 'timezone-adapter.patch'
+$old=Get-CodexAdapterBuildIdentity -Version '0.169.1' -PatchPath $patchPath
+if($old.PatchSha256 -ne (Get-FileHash $patchPath).Hash){throw 'Legacy adapter cache identity changed.'}
+$old=Get-CodexAdapterBuildIdentity -Version '0.171.0-alpha.13.2' -PatchPath $patchPath
+if($old.TimeZonePatchVariants.Count -ne 1){throw 'The 0.171 adapter cache no longer uses its original patch.'}
+foreach($version in '0.173.0-alpha.4.1','0.174.0-alpha.17','0.175.0'){
+    $identity=Get-CodexAdapterBuildIdentity -Version $version -PatchPath $patchPath
+    $sections=@($identity.TimeZonePatchVariants | ForEach-Object {[IO.Path]::GetFileName($_)})
+    if(($sections -join ',') -ne 'timezone-world-state-0.171.0-alpha.13.2.patch,relay-provider.patch'){
+        throw "Missing source compatibility patches for $version"
+    }
+}
 $source = Join-Path $PSScriptRoot 'build-adapter.ps1'
 $tokens=$null; $errors=$null
 $ast = [Management.Automation.Language.Parser]::ParseFile($source,[ref]$tokens,[ref]$errors)
-foreach($name in @('Invoke-GitText','Invoke-GitQuiet','Invoke-CargoBuild','Invoke-AdapterSmokeTest','Copy-VerifiedAdapterCache','Read-AdapterManifest','Test-AdapterManifest')) {
+foreach($name in @('Invoke-GitText','Invoke-GitQuiet','Invoke-CargoBuild','Invoke-AdapterSmokeTest','Copy-VerifiedAdapterCache','Publish-VerifiedAdapterCache','Read-AdapterManifest','Test-AdapterManifest')) {
     $node = $ast.Find({param($item) $item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -eq $name},$true)
     if(-not $node) { throw "Missing adapter function: $name" }
     . ([ScriptBlock]::Create($node.Extent.Text))
@@ -56,7 +69,7 @@ try {
     $seedAdapter = Join-Path $seed $key
     $bin = Join-Path $seedAdapter 'bin'
     [IO.Directory]::CreateDirectory($bin) | Out-Null
-    $manifest = [ordered]@{ schema=1; version='fixture'; version_line='codex-cli fixture'; timezone_support='CODEX_TIMEZONE'; capacity_retry_support='CODEX_CAPACITY_RETRY'; patch_sha256='1234' }
+    $manifest = [ordered]@{ schema=1; version='fixture'; version_line='codex-cli fixture'; timezone_support='CODEX_TIMEZONE'; patch_sha256='1234' }
     $programs = [ordered]@{cli_path='codex.exe'; code_mode_host_path='codex-code-mode-host.exe'; windows_sandbox_setup_path='codex-windows-sandbox-setup.exe'; command_runner_path='codex-command-runner.exe'}
     foreach ($field in $programs.Keys) {
         $manifest[$field] = Join-Path $bin $programs[$field]
@@ -152,8 +165,9 @@ try {
     if (Copy-VerifiedAdapterCache @copyArgs) { throw 'Manifest outside its cache was accepted.' }
     # Execute the launcher's real network scope with both successful and failed builds.
     $launcherPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'start-codex1.ps1'
+    . (Join-Path (Split-Path -Parent $PSScriptRoot) 'proxy\suites.ps1')
     $launcherAst = [Management.Automation.Language.Parser]::ParseFile($launcherPath, [ref]$tokens, [ref]$errors)
-    $networkScope = @($launcherAst.FindAll({ param($n) $n -is [Management.Automation.Language.TryStatementAst] -and $n.Extent.Text.Contains('$buildEnvironment[$name]') }, $true) | Sort-Object { $_.Extent.Text.Length })[0]
+    $networkScope = $launcherAst.Find({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Invoke-CodexBuildWithProxy' }, $true)
     if (-not $networkScope) { throw 'The adapter build network scope was not found.' }
     $scopeAst = [Management.Automation.Language.Parser]::ParseInput($networkScope.Extent.Text, $launcherPath, [ref]$tokens, [ref]$errors)
     $scopeBlock = $scopeAst.GetScriptBlock()
@@ -165,6 +179,7 @@ try {
     function Get-CodexLaunchPlan {
         param($ProfileDir,$TimeZone,[switch]$Basic,[switch]$AllowBuild)
         if(-not $AllowBuild){throw 'Explicit prepare mode did not allow the adapter build.'}
+        if($ProfileDir -ne $fixture -or $TimeZone -ne 'UTC'){throw 'Build lost its launch profile or time zone.'}
         foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'CARGO_HTTP_PROXY')) {
             if ([Environment]::GetEnvironmentVariable($name, 'Process') -cne 'http://127.0.0.1:45123') { throw 'The build did not use its selected proxy.' }
         }
@@ -173,7 +188,7 @@ try {
         if ($script:failBuild) { throw 'fixture build failure' }
     }
     foreach ($failure in @($false, $true)) {
-        $buildEnvironment = @{}; $script:failBuild = $failure; $script:networkObserved = $false
+        $script:failBuild = $failure; $script:networkObserved = $false
         $failed = $false
         try { & $scopeBlock } catch {
             if ($_.Exception.Message -ne 'fixture build failure') { throw }

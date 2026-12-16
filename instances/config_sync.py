@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping, MutableMapping
+from contextlib import contextmanager
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -38,6 +40,21 @@ CREDENTIAL_KEYS = {
 }
 CREDENTIAL_ENV = re.compile(r"(?:^|_)(?:API_KEY|TOKEN|PASSWORD|SECRET|CREDENTIALS?)(?:_|$)")
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
+
+
+class SyncError(ValueError):
+    pass
+
+
+@contextmanager
+def step(action, relative):
+    try:
+        yield
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, tomlkit.exceptions.ParseError,
+            subprocess.SubprocessError) as exc:
+        line = getattr(exc, "lineno", None) or getattr(exc, "line", None)
+        location = f"（第 {line} 行）" if isinstance(line, int) else ""
+        raise SyncError(f"{action} {Path(relative).as_posix()}{location} 失败（{type(exc).__name__}）") from exc
 
 
 def preserve_credentials(config: MutableMapping, local: Mapping, in_env: bool = False) -> None:
@@ -175,7 +192,7 @@ def settings_files(home: Path) -> set[Path]:
     )
 
 
-def ensure_shared_directory(primary: Path, profile: Path, relative: str) -> bool:
+def ensure_shared_directory(primary: Path, profile: Path, relative: str, undo: list) -> bool:
     source = primary / relative
     if not source.is_dir():
         return False
@@ -200,13 +217,26 @@ def ensure_shared_directory(primary: Path, profile: Path, relative: str) -> bool
             creationflags=subprocess.CREATE_NO_WINDOW, check=True, capture_output=True,
         )
     except BaseException:
+        if target.is_junction() and target.resolve() == source.resolve():
+            target.rmdir()
         if backup is not None and not target.exists():
             backup.rename(target)
         raise
+    parent_id = target.parent.stat().st_ino
+    def restore():
+        if (not target.parent.resolve().is_relative_to(profile) or target.parent.stat().st_ino != parent_id
+                or not target.is_junction() or target.resolve() != source.resolve()):
+            raise OSError("Shared directory changed")
+        if backup is not None:
+            safe_path(profile, backup.relative_to(profile))
+        target.rmdir()
+        if backup is not None:
+            backup.rename(target)
+    undo.append((relative, restore))
     return True
 
 
-def sync_installed_plugins(primary: Path, profile: Path, config: Mapping) -> list[str]:
+def sync_installed_plugins(primary: Path, profile: Path, config: Mapping, undo: list) -> list[str]:
     installed = []
     for plugin, policy in config.get("plugins", {}).items():
         name, _, market = plugin.partition("@")
@@ -221,40 +251,133 @@ def sync_installed_plugins(primary: Path, profile: Path, config: Mapping) -> lis
             manifests = (".codex-plugin/plugin.json", "plugin.json")
             if not any((version / file).is_file() for file in manifests):
                 continue
-            target = safe_path(profile, relative / version.name)
-            if target.exists():
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            stage = target.with_name(".config-sync-" + uuid4().hex)
-            try:
-                shutil.copytree(version, stage)
-                stage.rename(target)
-            finally:
-                if stage.is_dir() and stage.resolve().is_relative_to(profile):
-                    shutil.rmtree(stage)
+            with step("安装插件", relative / version.name):
+                target = safe_path(profile, relative / version.name)
+                if target.exists():
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                stage = target.with_name(".config-sync-" + uuid4().hex)
+                try:
+                    shutil.copytree(version, stage)
+                    identity = stage.stat().st_ino
+                    stage.rename(target)
+                finally:
+                    if stage.is_dir() and stage.resolve().is_relative_to(profile):
+                        shutil.rmtree(stage)
+                def restore(path=target, inode=identity):
+                    if safe_path(profile, path.relative_to(profile)).stat().st_ino != inode or path.resolve() != path:
+                        raise OSError("Plugin directory changed")
+                    # Keep the removed cache in the instance backup, including any later edits.
+                    backup = original_path(profile, Path("rollback-plugins") / uuid4().hex / path.name)
+                    backup.parent.mkdir(parents=True, exist_ok=True)
+                    path.rename(backup)
+                undo.append(((relative / version.name).as_posix(), restore))
             installed.append(plugin)
     return installed
 
 
-def sync_profile(primary: Path, profile: Path, source: bytes, settings: Mapping) -> list[str]:
-    target = target_file(primary, profile, "config.toml")
-    previous = read_file(target)
-    local = None if target.resolve() == (primary / "config.toml").resolve() else previous
-    data = project_config(source, local, primary, profile)
-    projected = tomllib.loads(data.decode("utf-8"))
-    changed = [name for name in SHARED_DIRS if ensure_shared_directory(primary, profile, name)]
-    for relative in sorted(settings.keys() | settings_files(profile)):
+@dataclass
+class FileChange:
+    relative: Path
+    target: Path
+    previous: bytes | None
+    link: Path | None
+    expected: bytes | None
+
+    def restore(self, primary, profile, parent_id):
+        target_file(primary, profile, self.relative)
+        if (not self.target.parent.resolve().is_relative_to(profile)
+                or self.target.parent.stat().st_ino != parent_id or self.target.is_symlink()
+                or read_file(self.target) != self.expected):
+            raise OSError("File changed after sync")
+        if self.link is not None:
+            stage = self.target.with_name(".config-sync-" + uuid4().hex)
+            try:
+                stage.symlink_to(self.link)
+                stage.replace(self.target)
+            finally:
+                stage.unlink(missing_ok=True)
+        elif self.previous is None:
+            self.target.unlink()
+        else:
+            write_atomic(self.target, self.previous, compare=True, previous=self.expected)
+
+
+def plan_file(primary, profile, relative, source):
+    with step("校验", relative):
         target = target_file(primary, profile, relative)
-        previous_file = read_file(target)
-        expected = settings.get(relative)
-        if expected is not None and relative.name.endswith(".config.toml"):
-            local = None if target.resolve() == (primary / relative).resolve() else previous_file
-            expected = project_config(expected, local, primary, profile)
-        if sync_file(primary, profile, relative, expected, previous_file):
-            changed.append(relative.as_posix())
-    changed.extend(sync_installed_plugins(primary, profile, projected))
-    if sync_file(primary, profile, "config.toml", data, previous):
-        changed.append("config.toml")
+        link = target.readlink() if target.is_symlink() else None
+        previous = read_file(target)
+        expected = source
+        if source is not None:
+            if relative.name == "config.toml" or relative.name.endswith(".config.toml"):
+                expected = project_config(source, None if link is not None else previous, primary, profile)
+                tomllib.loads(expected.decode("utf-8"))
+            elif relative.suffix == ".toml":
+                tomllib.loads(source.decode("utf-8-sig"))
+            elif relative.suffix == ".json":
+                json.loads(source)
+        return FileChange(relative, target, previous, link, expected)
+
+
+@contextmanager
+def sync_lock(profile):
+    import msvcrt
+    path = safe_path(profile, "assistant-instance/config-sync.lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as stream:
+        stream.seek(0)
+        try:
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            raise SyncError("此实例已有配置同步正在进行，请稍后启动。") from exc
+        try:
+            yield
+        finally:
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def sync_profile(primary: Path, profile: Path, source: bytes, settings: Mapping) -> list[str]:
+    with sync_lock(profile):
+        main_file = plan_file(primary, profile, Path("config.toml"), source)
+        files = [plan_file(primary, profile, name, settings.get(name))
+                 for name in sorted(settings.keys() | settings_files(profile))]
+        return apply_settings(primary, profile, files, main_file)
+
+
+def apply_settings(primary, profile, files, main_file):
+    changed, undo = [], []
+    projected = tomllib.loads(main_file.expected.decode("utf-8"))
+    try:
+        for name in SHARED_DIRS:
+            with step("同步共享目录", name):
+                if ensure_shared_directory(primary, profile, name, undo):
+                    changed.append(name)
+        changed.extend(sync_installed_plugins(primary, profile, projected, undo))
+        for item in [*files, main_file]:
+            with step("写入", item.relative):
+                path = target_file(primary, profile, item.relative)
+                link = path.readlink() if path.is_symlink() else None
+                if link != item.link or read_file(path) != item.previous:
+                    raise OSError("File changed during sync")
+                if sync_file(primary, profile, item.relative, item.expected, item.previous):
+                    parent_id = item.target.parent.stat().st_ino
+                    undo.append((item.relative.as_posix(), lambda file=item, parent=parent_id:
+                                 file.restore(primary, profile, parent)))
+                    changed.append(item.relative.as_posix())
+    except Exception as exc:
+        conflicts = []
+        for name, restore in reversed(undo):
+            try:
+                restore()
+            except (OSError, ValueError):
+                conflicts.append(name)
+        if conflicts:
+            raise SyncError(f"{exc}。以下项目未能恢复，请核对：{'、'.join(conflicts)}") from exc
+        if undo:
+            raise SyncError(f"{exc}。本轮已更改的配置已恢复。") from exc
+        raise
     return changed
 
 
@@ -273,11 +396,18 @@ def main() -> None:
         instance = json.loads(identity.read_text(encoding="utf-8-sig"))
         if instance.get("schema_version") != 1 or Path(instance.get("profile_dir", "")) != profile:
             raise ValueError("Codex1 is not initialized for this profile.")
-        source = (primary / "config.toml").read_bytes()
-        settings = {relative: read_file(primary / relative) for relative in settings_files(primary)}
+        with step("读取", "config.toml"):
+            source = (primary / "config.toml").read_bytes()
+        settings = {}
+        for relative in settings_files(primary):
+            with step("读取", relative):
+                settings[relative] = read_file(primary / relative)
         changes = sync_profile(primary, profile, source, settings)
+    except SyncError as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=True))
+        sys.exit(1)
     except (OSError, ValueError, tomlkit.exceptions.ParseError, subprocess.SubprocessError) as exc:
-        print(type(exc).__name__)
+        print(json.dumps({"error": f"读取实例目录或标识失败（{type(exc).__name__}）"}, ensure_ascii=True))
         sys.exit(1)
     print(json.dumps({"changes": changes}, ensure_ascii=True))
 

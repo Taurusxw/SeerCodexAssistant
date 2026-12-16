@@ -48,19 +48,29 @@ try {
     $cli=Join-Path $profile 'fixture-cli.exe'
     [IO.File]::WriteAllText($cli,'never executed')
     $script:loseOwner=$false
+    $script:setupCompleted=$true
+    $script:loopbackVerified=$true
     function Invoke-CodexSandboxRepairSession {
         param($CliPath,$ConfigRoot,$ProbeRoot)
         if($script:loseOwner){$script:testOwner=$script:originalOwner}
-        [pscustomobject]@{Mode='elevated';SetupCompleted=$true;ReadWriteVerified=$true;ProbeRoot=$ProbeRoot}
+        [pscustomobject]@{Mode='elevated';SetupCompleted=$script:setupCompleted;ReadWriteVerified=$true;ProbeRoot=$ProbeRoot}
     }
     $script:failIsolation=$false
     function Test-Codex1SandboxIsolation {
         param($CliPath,$ConfigRoot,$ProbeRoot,$SandboxNamespace)
         if($script:failIsolation){throw 'Simulated network isolation failure.'}
-        [pscustomobject]@{ReadOnlyVerified=$true;NetworkIsolationVerified=$true}
+        [pscustomobject]@{ReadOnlyVerified=$true;LoopbackPolicyVerified=$script:loopbackVerified;NetworkIsolationVerified=$true}
     }
     $native=Repair-CodexSandbox -CliPath $cli -ConfigRoot $profile -StateRoot (Join-Path $profile 'assistant-instance\repair-sandbox-state') -RunRoot $run
     Assert-Access ($native.SetupCompleted -and $native.ReadWriteVerified -and $native.MaintenanceOwnerSid -eq 'S-1-5-18') 'Official setup proof or persistent owner proof was lost.'
+    foreach($phase in 'setupCompleted','loopbackVerified'){
+        Set-Variable -Scope Script -Name $phase -Value $false
+        $fixedBefore=@($script:RepairResults|Where-Object State -eq 'fixed').Count
+        $failed=$false
+        try {$null=Repair-CodexSandbox -CliPath $cli -ConfigRoot $profile -StateRoot (Join-Path $profile 'assistant-instance\repair-sandbox-state') -RunRoot $run}catch{$failed=$true}
+        Assert-Access ($failed -and @($script:RepairResults|Where-Object State -eq 'fixed').Count -eq $fixedBefore) 'An incomplete sandbox receipt reported success.'
+        Set-Variable -Scope Script -Name $phase -Value $true
+    }
     $script:failIsolation=$true
     $failed=$false
     try {Repair-CodexSandbox -CliPath $cli -ConfigRoot $profile -StateRoot (Join-Path $profile 'assistant-instance\repair-sandbox-state') -RunRoot $run}catch{$failed=$true}

@@ -70,7 +70,7 @@ function Get-Codex1InstanceLayout {
 }
 
 function Get-Codex1CommandLineValue {
-    param([string]$CommandLine, [string]$Argument)
+    param([string]$CommandLine, [string]$Argument, [switch]$Present)
     if (-not $CommandLine) { return $null }
     if (-not ('Codex1.CommandLine' -as [type])) {
         Add-Type -TypeDefinition @"
@@ -96,12 +96,15 @@ namespace Codex1 {
         $values = @()
         for ($i = 1; $i -lt $arguments.Count; $i++) {
             if ($arguments[$i] -ieq ('--'+$Argument)) {
+                if ($Present) { return $true }
                 if ($i + 1 -ge $arguments.Count) { return $null }
                 $i++; $values += $arguments[$i]
             } elseif ($arguments[$i].StartsWith(('--'+$Argument+'='), [StringComparison]::OrdinalIgnoreCase)) {
+                if ($Present) { return $true }
                 $values += $arguments[$i].Substring($Argument.Length+3)
             }
         }
+        if ($Present) { return $false }
         if ($values.Count -ne 1) { return $null }
         return $values[0]
     } finally { [void][Codex1.CommandLine]::LocalFree($memory) }
@@ -127,14 +130,15 @@ function Test-Codex1InstanceProcess {
         if ($directory) {
             return ($directory -ieq $Layout.AppDataDir -or $directory.StartsWith($Layout.AppDataDir.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase) -or ($Layout.LegacyAppDataDir -and ($directory -ieq $Layout.LegacyAppDataDir -or $directory.StartsWith($Layout.LegacyAppDataDir.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase))))
         }
-        return ($Process.CommandLine -notmatch '(?i)--(?:type|user-data-dir)(?:=|\s)')
+        return (-not (Get-Codex1CommandLineValue $Process.CommandLine 'type' -Present) -and
+            -not (Get-Codex1CommandLineValue $Process.CommandLine 'user-data-dir' -Present))
     }
     return [bool]($directory -and ($directory -ieq $Layout.AppDataDir -or $directory -ieq $Layout.LegacyAppDataDir))
 }
 
 function Test-Codex1InstanceMainProcess {
     param($Process,$Layout)
-    return ((Test-Codex1InstanceProcess $Process $Layout) -and $Process.CommandLine -notmatch '(?i)--type(?:=|\s)')
+    return ((Test-Codex1InstanceProcess $Process $Layout) -and -not (Get-Codex1CommandLineValue $Process.CommandLine 'type' -Present))
 }
 
 function Get-Codex1InstanceProcesses {

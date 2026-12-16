@@ -1,0 +1,28 @@
+diff --git a/codex-rs/core/src/session/world_state.rs b/codex-rs/core/src/session/world_state.rs
+--- a/codex-rs/core/src/session/world_state.rs
++++ b/codex-rs/core/src/session/world_state.rs
+@@ -378,10 +378,20 @@
+                         {
+                             current_time.format("%Y-%m-%d").to_string()
+                         } else {
+-                            current_time
+-                                .with_timezone(&chrono::Local)
+-                                .format("%Y-%m-%d")
+-                                .to_string()
++                            match turn_context
++                                .timezone
++                                .as_deref()
++                                .and_then(|timezone| timezone.parse::<chrono_tz::Tz>().ok())
++                            {
++                                Some(timezone) => current_time
++                                    .with_timezone(&timezone)
++                                    .format("%Y-%m-%d")
++                                    .to_string(),
++                                None => current_time
++                                    .with_timezone(&chrono::Local)
++                                    .format("%Y-%m-%d")
++                                    .to_string(),
++                            }
+                         }
+                     })
+             } else {

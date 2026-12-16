@@ -26,7 +26,7 @@ import psutil
 PROJECT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT / "strict-network"))
 from winjob import Job, resume
-from install import installed
+from install import installed, read_release, runtime_lock
 from local_context import LocalContext
 from mcp_context import ContextProxy
 from tunnel import TunnelRecovery, tunnel_event
@@ -195,15 +195,14 @@ def status(state: Path):
         value["local_ready"] = False
         value["tunnel_ready"] = False
         value["context_ready"] = False
-    value["installed"] = (RUNTIME / "release.json").exists()
-    value["version"] = "0.5.0"
+    release = read_release(RUNTIME)
+    value["installed"] = release is not None
+    value["version"] = release["version"] if release else ""
     value["project"] = str(PROJECT)
     value["account"] = "Codex1"
     value["tunnel_configured"] = (state / "tunnel.json").exists()
     value["tunnel_id"] = read_json(state / "tunnel.json", {}).get("tunnel_id", "")
-    preference = read_json(state / "startup.json")
-    value["resume_on_launch"] = (preference.get("enabled") is True if preference is not None
-                                 else value["tunnel_configured"])
+    value["resume_on_launch"] = False  # Older launcher clients still read this field.
     proof = read_json(state / "chat-verification.json", {})
     value["chat_verified"] = bool(value["tunnel_id"]
         and proof.get("tunnel_id") == value["tunnel_id"]
@@ -291,10 +290,13 @@ def save_tunnel(state: Path, data):
 
 
 def start(state: Path):
+    with runtime_lock():
+        return _start_runtime(state)
+
+
+def _start_runtime(state: Path):
     current = status(state)
     protected_directory(state)
-    atomic_json(state / "startup.json", {"enabled": True})
-    current["resume_on_launch"] = True
     if current["running"]:
         return reconnect(state) if current["tunnel_configured"] and current.get("phase") in (
             "tunnel_failed", "tunnel_reconnecting") else current
@@ -317,8 +319,8 @@ def start(state: Path):
 
 
 def restore(state: Path):
-    current = status(state)
-    return start(state) if current["resume_on_launch"] else current
+    # Previous launcher versions invoke this command when their window opens.
+    return status(state)
 
 
 def reconnect(state: Path):
@@ -331,11 +333,9 @@ def reconnect(state: Path):
 
 def stop(state: Path):
     current = status(state)
-    protected_directory(state)
-    atomic_json(state / "startup.json", {"enabled": False})
-    current["resume_on_launch"] = False
     if not current["running"]:
         return current
+    protected_directory(state)
     identifier = str(uuid.UUID(current["instance"]))
     (state / ("stop-" + identifier)).write_text("stop", encoding="ascii")
     for _ in range(60):

@@ -13,7 +13,7 @@ try {
     $defaults = @(Get-CodexAssistantInstances)
     Assert-Registry ($defaults.Count -eq 2 -and $defaults[0].Id -eq 'codex' -and $defaults[0].Kind -eq 'standard' -and $defaults[1].Id -eq 'codex1' -and $defaults[1].Kind -eq 'isolated') 'The two fixed profiles are not distinct.'
     Assert-Registry (-not (Test-Path -LiteralPath $store)) 'Read created registry.'
-    Assert-Registry ((Get-CodexAssistantSelectedInstance).Id -eq 'codex1') 'Wrong default selection.'
+    Assert-Registry ((Get-CodexAssistantSelectedInstance).Id -eq 'codex') 'A fresh installation did not select the main instance.'
     $suggestion = Get-CodexAssistantInstanceDefaults
     Assert-Registry ($suggestion.Name -eq 'Codex2') 'Wrong suggestion.'
     $profile = Join-Path $fixture '独立 账号二'
@@ -22,13 +22,16 @@ try {
     $config = Get-Content -LiteralPath $layout.ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-Registry ($layout.Ready -and $config.name -eq '工作账号' -and $config.initialization -eq 'fresh') 'Fresh initialization failed.'
     Assert-Registry (@(Get-ChildItem -LiteralPath $profile -Force).Count -eq 1 -and @(Get-ChildItem -LiteralPath $layout.AppDataDir -Force).Count -eq 0) 'Fresh profile contains unexpected data.'
-    Assert-Registry ((Get-CodexAssistantSelectedInstance).Id -eq 'codex1') 'A legacy helper profile entered the two-instance UI.'
+    Assert-Registry ((Get-CodexAssistantSelectedInstance).Id -eq $second.Id) 'New instances are not selected after creation.'
+    Assert-Registry (@(Get-CodexAssistantInstances).Count -eq 3 -and (Get-CodexAssistantSelectedInstance).Kind -eq 'isolated') 'The new instance is unavailable through the selector.'
     $null = Rename-CodexAssistantInstance -Id $second.Id -Name '研发账号'
     Assert-Registry (@(Get-CodexAssistantRegisteredInstances|Where-Object {$_.Id -eq $second.Id -and $_.Name -eq '研发账号'}).Count -eq 1) 'Internal profile metadata was not preserved.'
     $null=Select-CodexAssistantInstance -Id codex
     Assert-Registry ((Get-CodexAssistantSelectedInstance).Id -eq 'codex' -and -not (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.codex'))) 'Selecting Codex initialized or confused its profile.'
     $null = Select-CodexAssistantInstance -Id codex1
     Assert-Registry ((Get-CodexAssistantSelectedInstance).Id -eq 'codex1') 'Selection did not persist.'
+    $null = Select-CodexAssistantInstance -Id $second.Id
+    Assert-Registry ((Get-CodexAssistantSelectedInstance).Name -eq '研发账号') 'A registered instance could not be selected.'
     # Interactive selection must return promptly while a separate writer owns the registry.
     $locked=Join-Path $fixture 'registry-lock-ready'
     $lockName=Get-CodexInstanceLockName -ProfileDir $store -Purpose Initialize
@@ -95,7 +98,7 @@ try {
     try { Assert-Rejected { New-CodexAssistantInstance -Name '并发保留' -ProfileDir $script:interruptedProfile } } finally { Set-Item -LiteralPath Function:\Save-CodexAssistantRegistry -Value $saveImplementation }
     Assert-Registry ([IO.File]::ReadAllText((Join-Path $script:interruptedProfile 'arrived.txt')) -eq 'concurrent-content') 'Rollback removed concurrent content.'
     $third = New-CodexAssistantInstance -Name '第三个' -ProfileDir $empty
-    Assert-Registry (@(Get-CodexAssistantInstances).Count -eq 2 -and @(Get-CodexAssistantRegisteredInstances).Count -eq 4 -and $third.ProfileDir -eq $empty) 'The fixed UI or retained helper profiles changed unexpectedly.'
+    Assert-Registry (@(Get-CodexAssistantInstances).Count -eq 4 -and @(Get-CodexAssistantRegisteredInstances).Count -eq 4 -and $third.ProfileDir -eq $empty) 'A newly registered or pre-existing instance was omitted.'
     $saved = Get-Content -LiteralPath $store -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-Registry (@($saved.PSObject.Properties.Name).Count -eq 3 -and @($saved.instances[1].PSObject.Properties.Name).Count -eq 3) 'Registry contains fields outside metadata.'
     [pscustomobject]@{ Status='passed'; ContendedSelectMs=$contendedSelectMs; Checks='read-only default, create, Unicode/spaces, fresh layout, rename, selection, duplicate/invalid names, path overlap, aliases, junctions, nonempty protection, independent locks, atomic failure rollback, concurrent-content preservation, empty directory, metadata-only store' }

@@ -9,11 +9,76 @@ from unittest.mock import Mock, patch
 
 import psutil
 
+import install
 import manager
 from install import archive_members
 
 
+def write_release(runtime, version):
+    runtime.mkdir()
+    files = {}
+    for name in install.PROGRAMS:
+        component = runtime / name
+        component.write_text(f"{name} {version}", encoding="utf-8")
+        files[name] = install.digest(component)
+    (runtime / "release.json").write_text(json.dumps({"version": version,
+        "archive_sha256": install.RELEASES[version], "files": files}), encoding="utf-8")
+
+
+class InstallTests(unittest.TestCase):
+    def test_upgrade_restores_previous_runtime_if_publication_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            vendor = Path(folder)
+            downloads = vendor / "downloads"
+            runtime = vendor / "runtime"
+            backup = vendor / f".install-backup-{install.PREVIOUS_VERSION}"
+            write_release(runtime, install.PREVIOUS_VERSION)
+            previous = (runtime / "release.json").read_bytes()
+            rename = Path.rename
+
+            def mock_download(target):
+                with tarfile.open(target, "w:gz") as archive:
+                    for name in install.PROGRAMS:
+                        content = b"verified release fixture"
+                        member = tarfile.TarInfo(name)
+                        member.size = len(content)
+                        archive.addfile(member, io.BytesIO(content))
+
+            def fail_publication(source, destination):
+                if source.name.startswith(".install-stage-"):
+                    raise PermissionError("publication failed")
+                return rename(source, destination)
+
+            check = SimpleNamespace(returncode=0, stdout=f"webcodex {install.VERSION}\n")
+            with patch.object(install, "download", side_effect=mock_download), \
+                    patch.object(install, "runtime_in_use", return_value=False), \
+                    patch.object(install.subprocess, "run", return_value=check):
+                with patch.object(Path, "rename", autospec=True, side_effect=fail_publication):
+                    with self.assertRaises(PermissionError):
+                        install.install(vendor, downloads)
+                self.assertEqual((runtime / "release.json").read_bytes(), previous)
+                self.assertFalse(backup.exists())
+                result = install.install(vendor, downloads)
+            self.assertEqual(result["version"], install.VERSION)
+            self.assertEqual((backup / "release.json").read_bytes(), previous)
+            self.assertTrue(install.installed(runtime))
+
+
 class ManagerTests(unittest.TestCase):
+    def test_status_uses_the_installed_manifest_version(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for version in install.RELEASES:
+                runtime = root / version
+                write_release(runtime, version)
+                with patch.object(manager, "RUNTIME", runtime):
+                    state = root / "state"
+                    self.assertEqual(manager.status(state)["version"], version)
+                    self.assertTrue(manager.status(state)["installed"])
+                    (runtime / "release.json").write_text("[broken", encoding="utf-8")
+                    self.assertEqual(manager.status(state)["version"], "")
+                    self.assertFalse(manager.status(state)["installed"])
+
     def test_corrupt_status_is_readable_without_changing_saved_credentials(self):
         for damaged in (b"", b"\0" * 429, b'{"pid":', b"[]", b"null", b"{}", b'{"pid":2147483647,"created":0}'):
             with self.subTest(damaged=damaged[:10]), tempfile.TemporaryDirectory() as folder:
@@ -26,7 +91,7 @@ class ManagerTests(unittest.TestCase):
                     observed = manager.status(state)
                 self.assertFalse(observed["running"])
                 self.assertTrue(observed["status_unreadable"])
-                self.assertTrue(observed["resume_on_launch"])
+                self.assertFalse(observed["resume_on_launch"])
                 self.assertEqual((state / "status.json").read_bytes(), damaged)
                 self.assertEqual((state / "tunnel.json").read_bytes(), credentials)
 
@@ -75,23 +140,22 @@ class ManagerTests(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text()), {"new": True})
             self.assertFalse(list(path.parent.glob("*.tmp")))
 
-    def test_restore_resumes_saved_connection_and_respects_explicit_stop(self):
+    def test_opening_with_saved_credentials_or_legacy_preference_stays_idle(self):
         with tempfile.TemporaryDirectory() as folder:
             state = Path(folder)
             with patch.object(manager, "start") as start:
                 manager.restore(state)
                 start.assert_not_called()
                 manager.atomic_json(state / "tunnel.json", {"tunnel_id": "tunnel_fixture01234567"})
-                manager.restore(state)
-                start.assert_called_once_with(state)
-                start.reset_mock()
-                stopped = manager.stop(state)
-                self.assertFalse(stopped["resume_on_launch"])
-                manager.restore(state)
+                credentials = (state / "tunnel.json").read_bytes()
+                for preference in (None, False, True):
+                    if preference is not None:
+                        manager.atomic_json(state / "startup.json", {"enabled": preference})
+                    observed = manager.restore(state)
+                    self.assertFalse(observed["running"])
+                    self.assertFalse(observed["resume_on_launch"])
                 start.assert_not_called()
-                manager.atomic_json(state / "startup.json", {"enabled": True})
-                manager.restore(state)
-                start.assert_called_once_with(state)
+                self.assertEqual((state / "tunnel.json").read_bytes(), credentials)
 
     def test_windows_credentials_round_trip_without_cleartext_storage(self):
         with tempfile.TemporaryDirectory(dir=manager.PROJECT / ".runtime" / "chat-bridge") as folder:

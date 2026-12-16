@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "repository": "https://github.com/jlcodes99/cockpit-tools.git",
-  "baseline_commit": "2cfe5e51314bfc0bf70bdda1ba08aed82c7dc8bf",
-  "baseline_release": "v1.3.75",
+  "baseline_commit": "d28f49ecc2b7bcc1d876129cc91e0962b2906c79",
+  "baseline_release": "v1.6.2",
   "tracked_paths": [
     "src-tauri/src/modules/process.rs",
     "src-tauri/src/modules/process_codex_*.rs",

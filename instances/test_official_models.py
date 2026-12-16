@@ -33,6 +33,8 @@ trust_level = "trusted"
 [profiles.work]
 model_provider = "codex-hotpatch-http"
 model = "gpt-6-astra"
+model_context_window = 400000
+model_auto_compact_token_limit = 350000
 '''
                 (profile / 'config.toml').write_text(before, encoding='utf-8')
                 account = b'{"fixture_account":"preserve"}'
@@ -48,7 +50,10 @@ model = "gpt-6-astra"
                 self.assertEqual(actual['model_reasoning_effort'], 'high')
                 self.assertNotIn('model_providers', actual)
                 self.assertNotIn('model_catalog_json', actual)
-                self.assertNotIn('model_context_window', actual)
+                self.assertEqual(actual['model_context_window'], 999999)
+                self.assertEqual(actual['model_auto_compact_token_limit'], 900000)
+                self.assertEqual(actual['profiles']['work']['model_context_window'], 400000)
+                self.assertEqual(actual['profiles']['work']['model_auto_compact_token_limit'], 350000)
                 self.assertEqual(actual['mcp_servers']['fixture']['env']['FIXTURE_VALUE'], 'preserved')
                 self.assertEqual((profile / 'auth.json').read_bytes(), account)
                 backup = Path(result['BackupDirectory'])
@@ -59,6 +64,22 @@ model = "gpt-6-astra"
                 (profile / 'models_cache.json').write_bytes(refreshed)
                 self.assertEqual(restore_profile(profile)['Status'], 'unchanged')
                 self.assertEqual((profile / 'models_cache.json').read_bytes(), refreshed)
+
+    def test_official_astra_launch_preserves_context_without_resetting_cache(self):
+        with tempfile.TemporaryDirectory(prefix='seer-astra-context-') as temporary:
+            profile = Path(temporary)
+            settings = (
+                b'model = "gpt-6.3-astra"\n'
+                b'model_provider = "openai"\n'
+                b'model_context_window = 400000\n'
+                b'model_auto_compact_token_limit = 350000\n'
+            )
+            (profile / 'config.toml').write_bytes(settings)
+            (profile / 'models_cache.json').write_bytes(b'{"models":[]}')
+            self.assertEqual(restore_profile(profile)['Status'], 'unchanged')
+            self.assertEqual((profile / 'config.toml').read_bytes(), settings)
+            self.assertTrue((profile / 'models_cache.json').is_file())
+            self.assertFalse((profile / 'assistant-model-backups').exists())
 
     def test_unhandled_model_syntax_stops_before_writing(self):
         with tempfile.TemporaryDirectory(prefix='seer-model-syntax-') as temporary:

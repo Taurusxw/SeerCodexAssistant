@@ -6,7 +6,10 @@ function Enter-AdapterCacheLease {
     $held=$false
     try{
         try{$held=$mutex.WaitOne([TimeSpan]::FromSeconds($WaitSeconds))}catch [Threading.AbandonedMutexException]{$held=$true}
-        if(-not $held){throw '增强后台缓存正在编译或维护，请稍后重试。'}
+        if(-not $held){
+            $errorRecord=[Management.Automation.ErrorRecord]::new([InvalidOperationException]::new('实例后台缓存正在编译或维护，请稍后重试。'),'CodexAdapterCacheBusy',[Management.Automation.ErrorCategory]::ResourceBusy,$CacheRoot)
+            throw $errorRecord
+        }
         $mutex
     }catch{$mutex.Dispose();throw}
 }

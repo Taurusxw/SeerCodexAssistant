@@ -33,9 +33,15 @@ try {
     [IO.File]::WriteAllText($nestedCli,'fixture CLI')
     $script:fixturePackages+=@([pscustomobject]@{Architecture='X64';Version='26.2.0.0';InstallLocation=$updatedPackage})
     Assert-State ((Get-CodexDesktopPackage).InstallLocation -eq $updatedPackage -and (Get-CodexDesktopBundledCliPath) -eq $nestedCli) 'Package update or nested CLI selection used the old layout.'
+    $update=@{desktop=@{pending='26.2.0.0'}}
+    $before=Format-CodexDesktopVersion @{Package=$script:fixturePackages[0];Version='0.177.1'} $update
+    $after=Format-CodexDesktopVersion @{Package=$script:fixturePackages[1];Version='0.177.3'} $update
+    Assert-State ($before -match '26\.1\.0\.0.*26\.2\.0\.0.*0\.177\.1') 'The pending release hid the registered version.'
+    Assert-State ($after -eq '桌面版 26.2.0.0 · 内置 CLI 0.177.3') 'A completed update still asks for exit.'
     $updatedResources=Join-Path $updatedPackage 'app\resources'
     [IO.File]::WriteAllText((Join-Path $updatedResources 'owl-app.ini'),"[Owl]`nUserDataDirectoryName=Updated Codex`n")
     [IO.File]::WriteAllText((Join-Path $updatedResources 'owl-electron-app.json'),' {"runtimeName":"owl"}')
+    Assert-State ((Get-CodexDefaultAppDataDirectory) -eq (Join-Path $env:APPDATA 'Updated Codex\web\Updated Codex')) 'The cached default desktop directory survived a package update.'
     $newLayout=Get-Codex1InstanceLayout -ProfileDir (Join-Path $env:USERPROFILE '.codex') -DesktopPackage $script:fixturePackages[-1]
     Assert-State ($newLayout.AppDataDir -eq (Join-Path $env:APPDATA 'Updated Codex\web\Updated Codex')) 'The selected package reused an old desktop data directory.'
     $probe=Join-Path $fixture 'version %PATH% & check.cmd'
@@ -72,6 +78,20 @@ try {
     function Save-Ready {$ready|ConvertTo-Json|Set-Content -LiteralPath $readyPath -Encoding UTF8}
     Save-Ready
     '{"pid":60001}'|Set-Content -LiteralPath $ackPath -Encoding UTF8
+    & {
+        $ackTime=[IO.File]::GetLastWriteTimeUtc($ackPath)
+        [IO.File]::SetLastWriteTimeUtc($ackPath,$script:root.CreationDate.AddMinutes(-1).ToUniversalTime())
+        try {
+            function Get-Content {
+                param($LiteralPath,[switch]$Raw,$Encoding)
+                if($LiteralPath -in @($ackPath,$readyPath)){$script:obsoleteReceiptReads++}
+                Microsoft.PowerShell.Management\Get-Content @PSBoundParameters
+            }
+            $script:obsoleteReceiptReads=0
+            $expired=Get-CodexAssistantRunState -ProfileDir $profile -InstanceName 'Codex'
+            Assert-State ($expired.Status -eq 'unverified' -and $script:obsoleteReceiptReads -eq 0) 'Polling read or accepted a receipt older than the desktop process.'
+        } finally {[IO.File]::SetLastWriteTimeUtc($ackPath,$ackTime)}
+    }
     $value=Get-CodexAssistantRunState -ProfileDir $profile -InstanceName 'Codex'
     Assert-State ($value.Status -eq 'managed' -and $value.Kind -eq 'Success') 'A verified owner lost its selected route.'
     $cache=@{}
@@ -138,6 +158,22 @@ try {
     $script:alive=@(60002,60003,60004)
     $identity=Assert-Codex1LaunchedProcess -ProfileDir $profile -ProcessId 60001 -ProxyPort 45123 -TimeoutSeconds 0
     Assert-State ($identity.ProcessId -eq 60001) 'The verified client identity was lost.'
+    & {
+        $requested=[datetime]::UtcNow
+        $client=$script:root.PSObject.Copy()
+        $client.CreationDate=$requested.AddMilliseconds(10)
+        $client|Add-Member NoteProperty ExecutablePath 'C:\fixture\ChatGPT.exe'
+        $incomplete=$client.PSObject.Copy()
+        $incomplete.CommandLine=$null
+        $samples=@{Reads=0}
+        function Get-CimInstance {
+            param($ClassName,$Filter)
+            $samples.Reads++
+            if($samples.Reads -eq 1){$incomplete}else{$client}
+        }
+        $identity=Assert-Codex1LaunchedProcess -ProfileDir $profile -ProcessId 60001 -ProxyPort 45123 -TimeoutSeconds 2 -LaunchRequestedAt $requested -ExpectedExecutable $client.ExecutablePath
+        Assert-State ($samples.Reads -eq 2 -and $identity.ProcessId -eq 60001) 'A just-spawned client was rejected before its launch arguments became available.'
+    }
     $script:present=$false
     Must-Reject {Assert-Codex1LaunchedProcess $profile 60001 45123 -TimeoutSeconds 0}
     $script:present=$true
@@ -158,11 +194,24 @@ try {
     $verification.ExpectedExecutable=$script:root.ExecutablePath
     Must-Reject {Assert-Codex1LaunchedProcess @verification}
     Assert-State (Test-Codex1ProcessIdentity $script:root $rollback) 'The proven process identity was lost before a singleton timeout.'
+    $rollback=$null
+    $verification.ProxyPort=45124
+    Must-Reject {Assert-Codex1LaunchedProcess @verification}
+    Assert-State (Test-Codex1ProcessIdentity $script:root $rollback) 'A proven launch with a wrong proxy lost its rollback identity.'
+    $verification.ProxyPort=45123
     $script:root.CreationDate=$requested.AddSeconds(1)
     $script:singletons=@($desktop)
     Must-Reject {Assert-Codex1LaunchedProcess @verification}
     Assert-State (-not (Test-Codex1ProcessIdentity $script:root $rollback)) 'A reused PID replaced the rollback identity.'
     Assert-State ((Get-Codex1CommandLineValue 'ChatGPT.exe --proxy-server=one --proxy-server=two' 'proxy-server') -eq $null) 'Ambiguous proxy arguments were accepted.'
+    $specialDesktop=Join-Path $fixture 'profile --type=personal --user-data-dir=notes'
+    $specialLayout=[pscustomobject]@{Kind='isolated';AppDataDir=$specialDesktop;LegacyAppDataDir=$desktop}
+    $specialRoot=$script:root.PSObject.Copy()
+    $specialRoot.CommandLine='ChatGPT.exe --user-data-dir="'+$specialDesktop+'"'
+    Assert-State (Test-Codex1InstanceMainProcess $specialRoot $specialLayout) 'A switch-like directory name was misread as a child process.'
+    Assert-State ((Get-Codex1LifecycleTree -Layout $specialLayout -Snapshot @($specialRoot)).Roots.Count -eq 1) 'The process tree rejected a main process with a switch-like directory name.'
+    $specialRoot.CommandLine+=' --type=renderer'
+    Assert-State (-not (Test-Codex1InstanceMainProcess $specialRoot $specialLayout)) 'An actual child switch was ignored.'
     [pscustomobject]@{Status='passed';Checks=$script:checks;Scope='native desktop layout, duplicate and route state, owner generations and verified startup'}
 } finally {
     $env:APPDATA=$originalAppData

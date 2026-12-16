@@ -5,6 +5,7 @@ use std::process::{Command, Stdio};
 use std::time::Instant;
 
 pub const HELPER_ARG: &str = "--codex-instance-launch";
+const CLAIMED_HELPER_ARG: &str = "--codex-instance-launch-claimed";
 pub const PAYLOAD_ENV: &str = "COCKPIT_CODEX_PACKAGE_LAUNCH_PAYLOAD";
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -22,12 +23,14 @@ pub(super) struct LaunchRequest {
     pub verify_only: bool,
     #[serde(default)]
     pub suspended_job: Option<String>,
+    #[serde(default)]
+    pub launch_owner_pid: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub(super) enum LaunchReply {
-    Spawned {
+    AwaitingClaim {
         pid: u32,
         validation_us: u64,
         helper_has_console: bool,
@@ -59,6 +62,7 @@ impl LaunchRequest {
         command.args(&self.args).envs(self.env.iter().cloned());
         // No launch payload or inherited Codex profile reaches the official client.
         command.env_remove(PAYLOAD_ENV);
+        command.env_remove("CODEX_CLI_PATH");
         for (key, value) in [
             ("CODEX_HOME", self.codex_home.as_deref()),
             (
@@ -75,6 +79,15 @@ impl LaunchRequest {
                 }
             }
         }
+        if let Some((key, value)) = self
+            .env
+            .iter()
+            .rev()
+            .find(|(key, _)| key.eq_ignore_ascii_case("CODEX_CLI_PATH"))
+        {
+            // The enhanced instance supplies its CLI in the launch request.
+            command.env(key, value);
+        }
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -82,7 +95,7 @@ impl LaunchRequest {
         command
     }
 
-    fn reply(&self, reply: LaunchReply) -> std::io::Result<()> {
+    pub(super) fn reply(&self, reply: LaunchReply) -> std::io::Result<()> {
         let bytes = serde_json::to_vec(&Receipt {
             nonce: self.nonce.clone(),
             reply,
@@ -139,26 +152,26 @@ pub(super) fn matches_package_entry(
 }
 
 #[cfg(target_os = "windows")]
-fn launch(request: &LaunchRequest) -> LaunchReply {
+fn launch(request: &LaunchRequest, claimed: bool) -> std::io::Result<()> {
     let started = Instant::now();
     let context = current_package_string(true)
         .and_then(|family| Ok((family, PathBuf::from(current_package_string(false)?))));
     let (family, root) = match context {
         Ok(context) => context,
-        Err(message) => return LaunchReply::Failed { message },
+        Err(message) => return request.reply(LaunchReply::Failed { message }),
     };
     let manifest = match std::fs::read_to_string(root.join("AppxManifest.xml")) {
         Ok(text) => text,
         Err(error) => {
-            return LaunchReply::Failed {
+            return request.reply(LaunchReply::Failed {
                 message: format!("Package manifest read failed: {error}"),
-            }
+            });
         }
     };
     if !matches_package_entry(request, &family, &root, &manifest)
         || !Path::new(&request.executable).is_file()
     {
-        return LaunchReply::EntryStale;
+        return request.reply(LaunchReply::EntryStale);
     }
     let validation_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     #[link(name = "kernel32")]
@@ -167,12 +180,18 @@ fn launch(request: &LaunchRequest) -> LaunchReply {
     }
     let helper_has_console = unsafe { !GetConsoleWindow().is_null() };
     if request.verify_only {
-        return LaunchReply::Validated {
+        if claimed {
+            super::instance_launch::LaunchClaim::open(request)?;
+        }
+        return request.reply(LaunchReply::Validated {
             validation_us,
             helper_has_console,
-        };
+        });
     }
-    super::spawn_child(request, validation_us, helper_has_console)
+    if claimed {
+        return super::spawn_claimed_child(request, validation_us, helper_has_console);
+    }
+    super::spawn_suspended_child(request, validation_us, helper_has_console)
 }
 
 /// Called before normal app initialization. Payload parsing failures never fall
@@ -180,10 +199,10 @@ fn launch(request: &LaunchRequest) -> LaunchReply {
 #[cfg(target_os = "windows")]
 pub(crate) fn try_run() -> Option<i32> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
-    if !args.iter().any(|arg| arg == HELPER_ARG) {
+    if !args.iter().any(|arg| arg == HELPER_ARG || arg == CLAIMED_HELPER_ARG) {
         return None;
     }
-    if args.len() != 2 || args[0] != HELPER_ARG {
+    if args.len() != 2 || (args[0] != HELPER_ARG && args[0] != CLAIMED_HELPER_ARG) {
         return Some(2);
     }
     let result = (|| {
@@ -197,7 +216,7 @@ pub(crate) fn try_run() -> Option<i32> {
         if request.nonce.is_empty() || !request.result_path.is_absolute() {
             return Err(());
         }
-        request.reply(launch(&request)).map_err(|_| ())
+        launch(&request, args[0] == CLAIMED_HELPER_ARG).map_err(|_| ())
     })();
     Some(if result.is_ok() { 0 } else { 2 })
 }

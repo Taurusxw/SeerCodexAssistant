@@ -68,14 +68,7 @@ function Read-ChatBridgeState {
         $value|Add-Member -NotePropertyName tunnel_configured -NotePropertyValue $true -Force
         $value|Add-Member -NotePropertyName tunnel_id -NotePropertyValue $id -Force
     }
-    $value|Add-Member -NotePropertyName resume_on_launch -NotePropertyValue ([bool]$value.tunnel_configured) -Force
-    $startup=Join-Path $StateDirectory 'startup.json'
-    if(Test-Path -LiteralPath $startup){
-        try{
-            $preference=Get-Content -LiteralPath $startup -Raw -Encoding UTF8|ConvertFrom-Json
-            $value.resume_on_launch=$preference.enabled -is [bool] -and $preference.enabled
-        }catch{}
-    }
+    $value|Add-Member -NotePropertyName resume_on_launch -NotePropertyValue $false -Force
     $proofPath=Join-Path $StateDirectory 'chat-verification.json'
     if($value.tunnel_configured -and (Test-Path -LiteralPath $proofPath)){
         try{

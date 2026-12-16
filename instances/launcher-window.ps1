@@ -28,13 +28,16 @@ namespace SeerAssistant {
         bool held;
         IntPtr window;
         public uint ActivationMessage { get; private set; }
+        public Guid TrayId { get; private set; }
 
         WindowLease(string scope) {
             string user;
             using (WindowsIdentity identity = WindowsIdentity.GetCurrent()) { user = identity.User.Value; }
             string key;
             using (SHA256 hash = SHA256.Create()) {
-                key = BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(user + "|" + scope.ToLowerInvariant()))).Replace("-", "");
+                byte[] bytes = hash.ComputeHash(Encoding.UTF8.GetBytes(user + "|" + scope.ToLowerInvariant()));
+                key = BitConverter.ToString(bytes).Replace("-", "");
+                TrayId = new Guid(key.Substring(0, 32));
             }
             property = "SeerCodexAssistant.Window." + key;
             ActivationMessage = RegisterWindowMessage(property + ".Activate");
@@ -103,20 +106,105 @@ function Enter-LauncherWindow {
 
 function Connect-LauncherWindow {
     param($Window, $Lease)
-    $Window.Add_SourceInitialized({
-        $handle = (New-Object Windows.Interop.WindowInteropHelper($Window)).Handle
-        $source = [Windows.Interop.HwndSource]::FromHwnd($handle)
-        $hook = [Windows.Interop.HwndSourceHook]{
-            param($handle, $message, $wParam, $lParam, [ref]$handled)
-            if ($message -eq $Lease.ActivationMessage) {
-                if ($Window.WindowState -eq 'Minimized') { $Window.WindowState = 'Normal' }
-                $Window.Show()
-                $null = $Window.Activate()
-                $handled.Value = $true
+    $root=Split-Path -Parent $PSScriptRoot
+    $tray=[pscustomobject]@{
+        Ready=$false; Closed=$false; RestoreState='Normal'; Hook=$null; Handle=[IntPtr]::Zero
+        Preference=(Join-Path $env:LOCALAPPDATA "SeerCodexAssistant\tray\$($Lease.TrayId).hidden")
+    }
+    $Lease | Add-Member -NotePropertyName Tray -NotePropertyValue $tray
+    $taskbarExe=$null
+    if($Window.ShowInTaskbar){
+        try{
+            $taskbarExe=Get-CodexTaskbarExecutable
+            [void][Reflection.Assembly]::LoadFrom($taskbarExe)
+        }catch{$taskbarExe=$null;Write-Warning ("助手任务栏图标设置失败。"+$_.Exception.Message)}
+    }
+    $restore={
+        if($tray.Closed){return}
+        # A hidden, minimized HWND keeps WS_MINIMIZE until WPF can restore it while visible.
+        $target=$tray.RestoreState
+        if(-not $Window.IsVisible){$Window.Show()}
+        if($Window.WindowState -eq 'Minimized'){$Window.WindowState=$target}
+        $null=$Window.Activate()
+    }.GetNewClosure()
+    $hide={
+        if(-not $tray.Closed -and $tray.Ready -and $Window.WindowState -eq 'Minimized' -and $Window.IsVisible){
+            $Window.Hide()
+        }
+    }.GetNewClosure()
+    $Window.Add_StateChanged({
+        if($Window.WindowState -ne 'Minimized'){$tray.RestoreState=$Window.WindowState;return}
+        if($tray.Ready){$null=$Window.Dispatcher.BeginInvoke([Action]$hide)}
+    }.GetNewClosure())
+    $register={
+        try{$tray.Ready=[SeerAssistant.Taskbar]::SetLauncherIcon($tray.Handle,$Lease.TrayId,$root,$true)}
+        catch{$tray.Ready=$false;Write-Warning ("助手托盘图标设置失败。"+$_.Exception.Message)}
+    }.GetNewClosure()
+    $tray.Hook = [Windows.Interop.HwndSourceHook]{
+        param($handle, $message, $wParam, $lParam, [ref]$handled)
+        if ($message -eq $Lease.ActivationMessage) {
+            & $restore
+            $handled.Value = $true
+        }elseif($taskbarExe -and $message -eq [SeerAssistant.Taskbar]::TaskbarCreated){
+            & $register
+            if(-not $tray.Ready -and -not $Window.IsVisible){& $restore}
+        }elseif($tray.Ready -and $message -eq [SeerAssistant.Taskbar]::TrayMessage){
+            $eventCode=$lParam.ToInt64() -band 0xffff
+            if($eventCode -in 0x202,0x400,0x401){& $restore} # WM_LBUTTONUP / NIN_SELECT / NIN_KEYSELECT
+            elseif($eventCode -eq 0x7b){ # WM_CONTEXTMENU
+                $hidden=[IO.File]::Exists($tray.Preference)
+                $choice=[SeerAssistant.Taskbar]::LauncherMenu($handle,$wParam,$Window.IsVisible,$hidden)
+                switch($choice){
+                    1 {if($Window.IsVisible){$Window.WindowState='Minimized'}else{& $restore}}
+                    2 {
+                        try{
+                            if($hidden){[IO.File]::Delete($tray.Preference)}
+                            else{
+                                [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($tray.Preference))
+                                [IO.File]::WriteAllText($tray.Preference,'1')
+                            }
+                        }catch{
+                            & $restore
+                            $null=[Windows.MessageBox]::Show($Window,'无法保存托盘启动设置，请检查当前用户目录的写入权限。','雪花 Codex 助手')
+                        }
+                    }
+                    3 {
+                        $Window.Close()
+                        if(-not $tray.Closed){& $restore} # A running launch can veto closing.
+                    }
+                }
             }
-            return [IntPtr]::Zero
-        }.GetNewClosure()
-        $source.AddHook($hook)
+            $handled.Value = $true
+        }
+        return [IntPtr]::Zero
+    }.GetNewClosure()
+    $Window.Add_SourceInitialized({
+        $handle = [Windows.Interop.WindowInteropHelper]::new($Window).Handle
+        $tray.Handle=$handle
+        if($taskbarExe){
+            try{[SeerAssistant.Taskbar]::IdentifyAssistant($handle,$root)}
+            catch{Write-Warning ("助手任务栏分组设置失败。"+$_.Exception.Message)}
+            & $register
+        }
+        $source = [Windows.Interop.HwndSource]::FromHwnd($handle)
+        $source.AddHook($tray.Hook)
         $Lease.Bind($handle)
     }.GetNewClosure())
+    $Window.Add_Closed({
+        $tray.Closed=$true
+        if($tray.Ready){$null=[SeerAssistant.Taskbar]::SetLauncherIcon($tray.Handle,$Lease.TrayId,$root,$false)}
+        $tray.Ready=$false
+        $tray.Hook=$null
+    }.GetNewClosure())
+}
+
+function Show-LauncherWindow {
+    param($Window,$Lease,[switch]$StartMinimized,[switch]$StartOnLaunch)
+    # Hide ends ShowDialog's modal loop. Only a successful Close should release the lease.
+    $frame=[Windows.Threading.DispatcherFrame]::new()
+    $Window.Add_Closed({$frame.Continue=$false}.GetNewClosure())
+    $null=[Windows.Interop.WindowInteropHelper]::new($Window).EnsureHandle()
+    $hidden=$Lease.Tray.Ready -and -not $StartOnLaunch -and ($StartMinimized -or [IO.File]::Exists($Lease.Tray.Preference))
+    if($hidden){$Window.WindowState='Minimized'}else{$Window.Show()}
+    [Windows.Threading.Dispatcher]::PushFrame($frame)
 }

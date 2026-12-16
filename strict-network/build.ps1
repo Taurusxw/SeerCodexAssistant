@@ -40,7 +40,7 @@ $runtime = Join-Path $PSScriptRoot 'runtime'
 New-Item -ItemType Directory -Path $runtime -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $vendor 'target\release\windows-redirector.exe') -Destination $runtime
 Copy-Item -LiteralPath (Join-Path $helperTarget 'release\codex-instance-helper.exe') -Destination $runtime
-$retryRuntime = Join-Path $helperRoot 'target\release\capacity-runtime-v1'
+$retryRuntime = Join-Path $helperRoot 'target\release\relay-runtime-v2'
 New-Item -ItemType Directory -Path $retryRuntime -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $helperTarget 'release\codex-overload-backend.exe') -Destination $retryRuntime
 foreach ($name in @('WinDivert.dll','WinDivert64.sys','LICENSE')) {

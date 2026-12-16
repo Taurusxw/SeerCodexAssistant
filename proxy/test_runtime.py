@@ -127,14 +127,36 @@ class ProxyTests(unittest.TestCase):
             self.assertEqual(len(providers.candidates(self.path, root, clash_only=True)), 2)
 
     def test_unavailable_native_catalog_keeps_clash_available(self):
+        (self.path / "Country.mmdb").touch()
         clash_rows = [{"EnvironmentId": "ea-us", "IsSelectable": True}, {"EnvironmentId": "ytoo-us-02", "IsSelectable": True}]
         for error in (ValueError("365VPN 尚未登录。"), OSError("fixture unreadable"), ImportError("fixture missing")):
-            with patch.object(self.sdk, "read_regions", side_effect=error), patch.object(providers.clash, "candidates", return_value=clash_rows):
+            with patch.object(self.sdk, "read_regions", side_effect=error), patch.object(
+                providers.clash, "engine_path", return_value=Path(sys.executable)
+            ), patch.object(providers.clash, "candidates", return_value=clash_rows):
                 rows = providers.candidates(self.path, self.args().state_root, refresh=True)
             self.assertTrue(all(r["IsSelectable"] for r in rows[:2]))
             self.assertEqual({r["EnvironmentId"] for r in rows[2:]}, {"365vpn-us", "365vpn-sg", "365vpn-jp"})
             self.assertTrue(all(not r["IsSelectable"] and r["Description"] for r in rows[2:]))
             self.assertNotIn("fixture unreadable", json.dumps(rows))
+
+    def test_shared_router_assets_disable_and_restore_both_sources(self):
+        state = self.args().state_root
+        def clash_rows(*args):
+            return [{"EnvironmentId": "ea-us", "IsSelectable": True}]
+
+        with patch.object(providers.clash, "candidates", side_effect=clash_rows), patch.object(
+            providers.clash, "engine_path", return_value=Path(sys.executable)
+        ) as engine:
+            for only in (False, True):
+                rows = providers.candidates(self.path, state, clash_only=only)
+                self.assertTrue(rows)
+                self.assertTrue(all(not row["IsSelectable"] and "Country.mmdb" in row["Summary"] for row in rows))
+            (self.path / "Country.mmdb").touch()
+            self.assertTrue(all(row["IsSelectable"] for row in providers.candidates(self.path, state)))
+            engine.side_effect = ValueError("未找到 Clash Verge 的代理内核")
+            rows = providers.candidates(self.path, state)
+            self.assertTrue(any(row["EnvironmentId"].startswith("365vpn-") for row in rows))
+            self.assertTrue(all(not row["IsSelectable"] and "代理内核" in row["Summary"] for row in rows))
 
     def test_association_rejects_invalid_timezone_before_writing(self):
         root = self.args().state_root
@@ -165,6 +187,39 @@ class ProxyTests(unittest.TestCase):
                                session=identifier, owner_pid=pid)
         self.assertEqual(read_state(root)["environments"]["365vpn-jp"]["timezone"], "Asia/Tokyo")
 
+    def test_manual_check_stops_owned_session_before_saving_without_selecting_it(self):
+        args = self.args(environment="365vpn-jp")
+        args.timezone, args.ip, args.location = "Asia/Tokyo", "192.0.2.8", "fixture"
+        providers.remember(args.state_root, "ea-us", "UTC", "192.0.2.7", "previous")
+        self.start(args)
+        session = runtime.session_path(args.state_root, args.session)
+        with patch.object(providers.vpn365, "get_region", side_effect=AssertionError("repeat catalog query")):
+            self.assertEqual(runtime.finish_check(args), {"Status": "saved"})
+        self.assertFalse(session.exists())
+        state = read_state(args.state_root)
+        self.assertEqual(state["selected_id"], "ea-us")
+        self.assertEqual(state["environments"]["365vpn-jp"]["timezone"], "Asia/Tokyo")
+
+    def test_manual_check_stop_failure_preserves_state_and_rejects_mismatched_receipt(self):
+        args = self.args(environment="365vpn-jp")
+        args.timezone, args.ip, args.location = "Asia/Tokyo", "192.0.2.8", "fixture"
+        self.start(args)
+        state = args.state_root / "environments.json"
+        with patch.object(runtime, "stop", side_effect=runtime.ProxyStopTimeout("fixture stop")) as stop:
+            with self.assertRaises(runtime.ProxyStopTimeout):
+                runtime.finish_check(args)
+            self.assertFalse(state.exists())
+            providers.remember(args.state_root, "ea-us", "UTC", "192.0.2.7", "previous")
+            before = state.read_bytes()
+            with self.assertRaises(runtime.ProxyStopTimeout):
+                runtime.finish_check(args)
+            self.assertEqual(state.read_bytes(), before)
+            self.assertEqual(stop.call_count, 2)
+            args.environment = "365vpn-us"
+            with self.assertRaisesRegex(ValueError, "不一致"):
+                runtime.finish_check(args)
+            self.assertEqual(stop.call_count, 2)
+
     def test_reserved_ports_and_bootstrap_boundary(self):
         self.assertEqual(providers.reserved_ports("365vpn-us"), {57777, 50000})
         socket = MagicMock()
@@ -189,6 +244,7 @@ class ProxyTests(unittest.TestCase):
         source=self.path/'source'
         profiles=source/'profiles'
         profiles.mkdir(parents=True)
+        (source / "Country.mmdb").touch()
         config=profiles/'fixture.yaml'
         config.write_text('fixture source')
         appdata=self.path/'appdata'
@@ -211,27 +267,35 @@ class ProxyTests(unittest.TestCase):
                 changed.write_bytes(changed.read_bytes()+b'changed')
                 providers.candidates(source,state)
             self.assertEqual(scan.call_count,4)
+            bridge=core.with_name('365vpn.dll')
+            bridge.write_bytes(b'fixture-proxy-bridge')
+            providers.candidates(source,state)
+            bridge.write_bytes(b'updated-fixture-proxy-bridge')
+            providers.candidates(source,state)
+            self.assertEqual(scan.call_count,6)
             providers.remember(state,'365vpn-jp','Asia/Tokyo','192.0.2.1','Tokyo')
             updated=providers.candidates(source,state)
             japan=next(row for row in updated if row['EnvironmentId']=='365vpn-jp')
             self.assertTrue(japan['IsPreferred'])
             self.assertEqual((japan['TimeZone'],japan['GeoIpText']),('Asia/Tokyo','192.0.2.1'))
-            self.assertEqual(scan.call_count,4)
+            self.assertEqual(scan.call_count,6)
             providers.candidates(source,state,refresh=True)
-            self.assertEqual(scan.call_count,5)
+            self.assertEqual(scan.call_count,7)
             now=time.time()
             with patch.object(providers.time,'time',return_value=now+61):
                 providers.candidates(source,state)
-            self.assertEqual(scan.call_count,6)
+            self.assertEqual(scan.call_count,8)
         text=(state/'catalog-cache.json').read_text(encoding='utf-8')
         for secret in (SECRET,'fixture-encrypted-login','fixture-native-code'):
             self.assertNotIn(secret,text)
 
     def test_unwritable_or_corrupt_display_cache_does_not_block_live_candidates(self):
+        (self.path / "Country.mmdb").touch()
         root=self.args().state_root
         root.mkdir(parents=True)
         (root/'catalog-cache.json').write_text('broken JSON')
-        with patch.object(providers.clash,'candidates',return_value=[]), \
+        with patch.object(providers.clash,'engine_path',return_value=Path(sys.executable)), \
+                patch.object(providers.clash,'candidates',return_value=[]), \
                 patch.object(providers.clash,'atomic_json',side_effect=PermissionError):
             rows=providers.candidates(self.path,root)
         self.assertEqual(len(rows),2)

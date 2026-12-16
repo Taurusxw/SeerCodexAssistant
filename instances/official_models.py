@@ -13,8 +13,7 @@ import tomllib
 import uuid
 
 
-OVERRIDES = {"model_catalog_json", "model_context_window", "model_auto_compact_token_limit"}
-KEY = re.compile(r'^\s*(model_provider|model_providers|model_catalog_json|model_context_window|model_auto_compact_token_limit)\s*=')
+KEY = re.compile(r'^\s*(model_provider|model_providers|model_catalog_json)\s*=')
 
 
 def header_path(line: str) -> tuple[str, ...] | None:
@@ -44,8 +43,8 @@ def restore_text(text: str) -> str:
     for target in targets:
         if 'model_provider' in target:
             target['model_provider'] = 'openai'
-        for key in OVERRIDES | {'model_providers'}:
-            target.pop(key, None)
+        target.pop('model_catalog_json', None)
+        target.pop('model_providers', None)
     lines = text.splitlines(keepends=True)
     output = []
     section: tuple[str, ...] = ()

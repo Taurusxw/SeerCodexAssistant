@@ -48,7 +48,8 @@ def wait_stopped(session):
 
 def direct_egress(port=None):
     env={key:value for key,value in os.environ.items() if key.upper() not in {'HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY'}}
-    route=['--noproxy','*'] if port is None else ['--noproxy','','--socks5-hostname',f'127.0.0.1:{port}']
+    # Resolve IPv4 locally on both legs. A SOCKS-side lookup can choose AAAA despite curl's --ipv4.
+    route=['--noproxy','*'] if port is None else ['--noproxy','','--socks5',f'127.0.0.1:{port}']
     result=subprocess.run(['curl.exe',*route,'--ipv4','--max-time','12','--silent','--show-error','https://myip.ipip.net/'],
                           env=env,capture_output=True,timeout=15)
     assert result.returncode==0,result.stderr.decode(errors='replace')

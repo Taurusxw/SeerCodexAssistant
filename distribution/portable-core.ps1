@@ -1,8 +1,12 @@
 ﻿$script:CodexAssistantPortableRoot=$PSScriptRoot
 
 function Get-PortableSettings {
-    $value=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'portable-settings.json') -Raw -Encoding UTF8|ConvertFrom-Json
-    if($value.schema_version -ne 1){throw '便携版环境配置版本无效。'}
+    try {
+        $value=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'portable-settings.json')) | ConvertFrom-Json -ErrorAction Stop
+    } catch { throw '无法读取 app\portable-settings.json，请检查文件和 JSON 格式。' }
+    if (($value.schema_version -isnot [int] -and $value.schema_version -isnot [long]) -or $value.schema_version -ne 1) {
+        throw 'app\portable-settings.json 的 schema_version 无效，应为 1。'
+    }
     $proxy=[string]$value.proxy_url
     if($proxy){
         $uri=$null
@@ -12,47 +16,96 @@ function Get-PortableSettings {
 }
 
 function Get-PortableNetworkCandidate {
-    $settings=Get-PortableSettings
+    $settings=$null
+    $settingsError=''
+    try { $settings=Get-PortableSettings } catch { $settingsError=$_.Exception.Message }
     $custom=[bool]$settings.proxy_url
     [pscustomobject]@{
-        Id='portable-native';EnvironmentId='portable-native';Label=$(if($custom){'自定义代理'}else{'当前网络'});Source='system';Region='本机'
-        Description='使用本机官方 Codex 后端';Summary='登录与聊天使用当前 Windows 用户的资料'
+        Id='portable-native';EnvironmentId='portable-native';Label=$(if($settingsError){'本机网络配置'}elseif($custom){'自定义代理'}else{'当前网络'});Source='system';Region='本机'
+        Description=$(if($settingsError){$settingsError}else{'使用本机官方 Codex 后端'})
+        Summary=$(if($settingsError){$settingsError}else{'登录与聊天使用当前 Windows 用户的资料'})
         ExpectedCountry='';TimeZone='系统时区';GeoIpText='由当前网络决定';GeoLocation='本机网络设置';PortText=$(if($custom){'使用本人配置'}else{'沿用系统设置'})
-        IsSelectable=$true;IsPreferred=$true;StatusText='开箱可用';StatusBrush='#14734E'
+        IsSelectable=(-not $settingsError);IsPreferred=(-not $settingsError)
+        StatusText=$(if($settingsError){'配置不可用'}else{'启动时核验'});StatusBrush=$(if($settingsError){'#9A5700'}else{'#53657A'})
     }
 }
 
 $script:portableOriginalCandidates=${function:Get-Codex1EnvironmentCandidates}
 function Get-Codex1EnvironmentCandidates {
     param([string]$ProfileDir,[switch]$Refresh)
+    $rows=@(& $script:portableOriginalCandidates -ProfileDir $ProfileDir -Refresh:$Refresh)
     Get-PortableNetworkCandidate
-    try { & $script:portableOriginalCandidates -ProfileDir $ProfileDir -Refresh:$Refresh } catch { }
+    $rows
 }
 
 function Get-PortableLauncherView {
     param([string]$ProfileDir)
-    $view=Read-CodexLauncherJson (Join-Path $ProfileDir 'clash-runtime\launcher-view.json')
-    $rows=@(Get-PortableNetworkCandidate)
-    $source='system';$selected='portable-native'
-    if($view.source -in @('clash','365vpn')){
-        try {
-            $rows+=@(& $script:portableOriginalCandidates -ProfileDir $ProfileDir)
-            if(@($rows|Where-Object EnvironmentId -eq $view.selected_id).Count){$source=$view.source;$selected=$view.selected_id}
-        } catch { }
+    $profile=[IO.Path]::GetFullPath($ProfileDir).TrimEnd('\')
+    $root=Join-Path $profile 'clash-runtime'
+    $viewPath=Join-Path $root 'launcher-view.json'
+    $view=Read-CodexLauncherJson $viewPath
+    $validView=$view.schema_version -eq 1 -and $view.profile_dir -ieq $profile -and $view.source -in @('system','clash','365vpn')
+    $viewError=''
+    if (-not $validView) {
+        if ([IO.File]::Exists($viewPath)) { $viewError='无法读取上次保存的线路选择，请重新选择。' }
+        $view=$null
     }
-    [pscustomobject]@{Candidates=$rows;SelectedId=$selected;Source=$source;RegionId=$view.region_id;Version=$view.version;HasSavedCatalog=$false}
+    $source=if($view){[string]$view.source}else{'system'}
+    $selected=if($source -eq 'system' -and -not $viewError){'portable-native'}else{[string]$view.selected_id}
+    $clashId=if($source -eq 'clash' -and $selected){$selected}else{[string]$view.clash_id}
+    $regionId=if($source -eq '365vpn' -and $selected){$selected}else{[string]$view.region_id}
+
+    $catalog=Read-CodexLauncherJson (Join-Path $root 'catalog-cache.json')
+    $state=Read-CodexLauncherJson (Join-Path $root 'environments.json')
+    $native=Get-PortableNetworkCandidate
+    $native.IsPreferred=$native.IsSelectable -and $selected -eq $native.Id
+    $rows=@($native)
+    if ($catalog.schema -eq 1) {
+        $rows+=@(foreach($row in $catalog.candidates) {
+            $id=[string]$row.EnvironmentId
+            if (-not $id -or -not $row.Label -or $row.IsSelectable -isnot [bool] -or $row.Source -notin @('clash','365vpn')) { continue }
+            $saved=if($state.environments){$state.environments.PSObject.Properties[$id].Value}
+            [pscustomobject]@{
+                Id=$id;EnvironmentId=$id;Label=$row.Label;Source=$row.Source;Region=$row.Region
+                Description=$row.Description;Summary=$row.Summary;ExpectedCountry=$row.ExpectedCountry
+                TimeZone=$(if($saved.timezone){$saved.timezone}else{$row.TimeZone})
+                GeoIpText=$(if($saved.ip){$saved.ip}else{$row.GeoIpText})
+                GeoLocation=$(if($saved.location){$saved.location}else{$row.GeoLocation})
+                PortText=$row.PortText;IsSelectable=$row.IsSelectable;IsPreferred=($row.Source -eq $source -and $id -eq $selected)
+                StatusText=$(if($row.IsSelectable -and $saved.timezone){'已关联时区'}else{$row.StatusText});StatusBrush=$row.StatusBrush
+            }
+        })
+    }
+    $requested=$rows | Where-Object { $_.Source -eq $source -and $_.Id -eq $selected } | Select-Object -First 1
+    $catalogError=$viewError
+    if (-not $catalogError -and -not $requested) {
+        $catalogError=if($selected){'上次选择的线路在本地目录中不可用，请刷新线路或选择其他线路。'}else{'请刷新线路并选择要使用的线路。'}
+    }
+    if ($requested -and -not $requested.IsSelectable) {
+        $catalogError=if($requested.Summary){$requested.Summary}else{'上次选择的线路不可用，请刷新线路或选择其他线路。'}
+    }
+    $version=if($view.version -match '^[0-9][A-Za-z0-9._+-]*$'){[string]$view.version}else{''}
+    [pscustomobject]@{
+        Candidates=$rows;SelectedId=$selected;Source=$source;RegionId=$regionId;ClashId=$clashId
+        Version=$version;HasSavedCatalog=($rows.Count -gt 1);CatalogError=$catalogError
+        RequiresSelection=(-not $requested.IsSelectable)
+    }
 }
 
 function Start-PortableNativeCodex {
     param([string]$ProfileDir,[switch]$Start)
     $profile=[IO.Path]::GetFullPath($ProfileDir).TrimEnd('\')
-    $allowed=@((Join-Path $env:USERPROFILE '.codex'),(Join-Path $env:USERPROFILE '.codex1'))
-    if($profile -notin $allowed){throw '便携版入口只使用当前用户的 .codex 或 .codex1。'}
+    $instance=Get-CodexAssistantInstances | Where-Object ProfileDir -eq $profile
+    if(-not $instance){throw '请先在雪花助手中登记这个实例。'}
+    if($instance.Id -notin @('codex','codex1')){
+        $profile=Get-CodexAssistantSafeProfilePath $profile
+        if(-not (Get-Codex1InstanceLayout -ProfileDir $profile).Ready){throw '此实例的独立资料目录未就绪。'}
+    }
+    $settings=Get-PortableSettings
     $plan=Get-CodexLaunchPlan -ProfileDir $profile -Basic
     $layout=Get-Codex1InstanceLayout -ProfileDir $profile -DesktopPackage $plan.Package
     if(-not ($Start -and $layout.ConfigSync)){Assert-CodexInstanceStorage -ProfileDir $profile}
     $lease=$null;$held=$false
-    $settings=Get-PortableSettings
     $temporary=Join-Path $PSScriptRoot ('.runtime\native-'+[Guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($temporary)
     $receiptPaths=[Collections.Generic.List[string]]::new()
@@ -86,7 +139,7 @@ function Start-PortableNativeCodex {
             $nonce=[Guid]::NewGuid().ToString('N')
             $receiptPath=Join-Path $temporary ('receipt-'+$nonce+'.json')
             $receiptPaths.Add($receiptPath)
-            $pairs=@(@('CODEX_CLI_PATH',$cli),@('CODEX_SQLITE_HOME',$profile),@('CODEX_ASSISTANT_REAL_CLI',$cli),@('CODEX_ASSISTANT_ROOT',$PSScriptRoot),@('CODEX_ASSISTANT_LAUNCH_MODE','portable'),@('CODEX_TIMEZONE',''),@('TZ',''),@('CODEX_CAPACITY_RETRY',''),@('CODEX_ASSISTANT_RETRY_URL',''),@('CODEX_NODE_REPL_PATH',''))
+            $pairs=@(@('CODEX_CLI_PATH',$plan.Runtime.LaunchCli),@('CODEX_SQLITE_HOME',$profile),@('CODEX_ASSISTANT_REAL_CLI',$cli),@('CODEX_ASSISTANT_ROOT',$PSScriptRoot),@('CODEX_ASSISTANT_LAUNCH_MODE','portable'),@('CODEX_TIMEZONE',''),@('TZ',''),@('CODEX_CAPACITY_RETRY',''),@('CODEX_ASSISTANT_RETRY_URL',''),@('CODEX_NODE_REPL_PATH',''))
             $launchArguments=@("--user-data-dir=$($layout.AppDataDir)")
             if($settings.proxy_url){
                 $proxy=[string]$settings.proxy_url
@@ -102,6 +155,7 @@ function Start-PortableNativeCodex {
             }
             $expected=if($Start){'spawned'}else{'validated'}
             if($reply.status -ne $expected){throw ('官方启动入口未完成：'+$reply.status)}
+            if($Start){Start-CodexInstanceTaskbar -Layout $layout -ProcessId $reply.pid}
             [pscustomobject]@{Status=$expected;ProfileDir=$profile;Pid=$reply.pid;Version=$plan.Version;LaunchMode='portable';TimeZone='系统时区';GeoIp='当前网络';GeoLocation='本机网络设置';Proxy=$(if($settings.proxy_url){'本人配置的代理'}else{'系统网络'})}
             break
         }
@@ -132,7 +186,14 @@ function Get-CodexAssistantRunState {
         $raw=& $python -X utf8 -B (Join-Path $PSScriptRoot 'portable-state.py') $ProfileDir
         $native=$raw|ConvertFrom-Json
         if($LASTEXITCODE -eq 0 -and $native.Matched){
-            return [pscustomobject]@{ProfileDir=$ProfileDir;Status='portable';Kind='Success';RootCount=1;Title="运行中 · $InstanceName · 官方后端";Detail=$(if($native.CustomProxy){'当前窗口使用本人配置的代理。'}else{'当前窗口沿用本机网络设置。'});Signature=('portable:'+$native.Pid+':'+$native.CustomProxy)}
+            $background=-not (Test-Codex1VisibleMainWindow ([pscustomobject]@{ProcessId=$native.Pid}))
+            $activity=if($background){'后台运行'}else{'运行中'}
+            return [pscustomobject]@{
+                ProfileDir=$ProfileDir; Status='portable'; Kind='Success'; RootCount=1; Running=$true; BackgroundOnly=$background
+                Title="$activity · $InstanceName · 官方后台"
+                Detail=$(if($native.CustomProxy){'当前窗口使用本人配置的代理。'}else{'当前窗口沿用本机网络设置。'})
+                Signature=('portable:'+$native.Pid+':'+$native.CustomProxy+':'+$background)
+            }
         }
     } catch { }
     & $script:portableOriginalRunState -ProfileDir $ProfileDir -InstanceName $InstanceName -LifecycleCache $LifecycleCache

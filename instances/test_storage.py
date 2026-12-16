@@ -29,6 +29,14 @@ class StorageIsolationTests(unittest.TestCase):
         self.config(f"sqlite_home = '{self.profile}'\n")
         storage.validate_storage(self.profile)
 
+    def test_bom_config_accepts_own_storage_and_checks_mismatch(self):
+        config = self.profile / 'config.toml'
+        config.write_text(f"sqlite_home = '{self.profile}'", encoding='utf-8-sig')
+        storage.validate_storage(self.profile)
+        config.write_text(f"sqlite_home = '{self.profile / 'other'}'", encoding='utf-8-sig')
+        with self.assertRaisesRegex(ValueError, '不一致'):
+            storage.validate_storage(self.profile)
+
     def test_external_storage_is_rejected_without_writes(self):
         for target in (self.profile.parent / 'ordinary', self.profile / 'child'):
             text = f"sqlite_home = '{target}'\n"
